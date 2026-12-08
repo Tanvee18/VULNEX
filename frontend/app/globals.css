@@ -1,0 +1,15 @@
+﻿@import "tailwindcss";
+
+:root { color-scheme: dark; }
+body { background: #080f1e; color: #f8fafc; font-family: Arial, Helvetica, sans-serif; }
+.field { border: 1px solid #334155; border-radius: .6rem; background: #080f1e; padding: .8rem 1rem; color: #f8fafc; outline: none; }
+.field:focus { border-color: #22d3ee; box-shadow: 0 0 0 2px rgb(34 211 238 / 12%); }
+
+@media print {
+  :root { color-scheme: light; }
+  body { background: white; color: #111827; }
+  main, header, article, section, details, pre { background: white !important; color: #111827 !important; border-color: #cbd5e1 !important; box-shadow: none !important; }
+  header, button, input, footer, form { display: none !important; }
+  .text-slate-400, .text-slate-300, .text-slate-500 { color: #374151 !important; }
+  details { break-inside: avoid; }
+}

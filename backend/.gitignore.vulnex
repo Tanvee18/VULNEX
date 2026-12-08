@@ -1,0 +1,5 @@
+# append these lines to your project .gitignore
+vulnex.db
+vulnex.db-wal
+vulnex.db-shm
+.vulnex_secret

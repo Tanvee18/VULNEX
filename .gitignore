@@ -1,0 +1,9 @@
+node_modules/
+.next/
+.venv/
+.tools/
+__pycache__/
+.pytest_cache/
+*.db*
+.vulnex_secret
+.env*

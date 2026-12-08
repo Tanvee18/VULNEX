@@ -1,0 +1,8 @@
+# Additions for vulnex_core (all pure-Python except pydantic-core, which your FastAPI install already has)
+fastapi
+uvicorn
+PyJWT>=2.7
+dnspython>=2.4
+# tests only
+pytest
+httpx

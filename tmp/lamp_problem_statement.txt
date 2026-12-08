@@ -1,0 +1,163 @@
+--- PAGE 1 ---
+DataGenie Security & DevOps internship challenge
+Harden the Lamp
+Lamp is a small analytics API that a product team built in a hurry for a customer pilot.
+It works, but nobody secured it, and an external security review is coming up. Your
+job is to ﬁnd what is wrong, ﬁx what matters most, show that your ﬁxes work, and
+write it up so the platform lead can act on it.
+WINDOW
+2 days, set around your
+classes
+EXPECTED EFFORT
+About 5 focused hours
+VIDEO
+Up to 10 minutes on your
+approach
+What you get
+The repository is KrishnanSG/lamp-challenge . It's private, and your GitHub account
+( Tanvee18 ) gets access when the window opens, so the link won't open before then.
+Everything runs on your laptop. The app runs in Docker Compose, and the Kubernetes
+manifests run on a local cluster such as kind, minikube or the one built into Docker Desktop.
+You don't need a cloud account.
+lamp · repository layout
+lamp/
+├── app/                  # FastAPI service: auth, datasets, search, admin
+├── worker/               # background job that calls the API
+├── tests/                # pytest suite, must stay green
+├── deploy/
+│   ├── docker/           # Dockerfile, docker-compose.yml, nginx.conf
+│   └── k8s/              # Deployments, Services, ConfigMap for a local cluster
+├── README.md             # seeded users and how to run
+└── Makefile              # make up · make test · make kind · make scan
+Two customer organisations are seeded, each with an admin and a standard user. Their logins
+are in the repository README, along with every command you need.
+INSTALL BEFORE YOU START
+Docker, GNU Make, kind and kubectl . Python 3.11 runs the tests locally, or use
+make test-docker  and skip it. On Windows, work inside WSL2 with Docker Desktop.
+DataGenie · Harden the Lamp 1 / 5
+
+--- PAGE 2 ---
+Rules of engagement
+Stay in scope. Test only the Lamp repository and the containers it starts on your
+machine. Do not scan, probe or log in to any DataGenie system or any third-party
+host.
+Use a local cluster only. kind, minikube or Docker Desktop. Don't point kubectl
+at any shared or cloud cluster.
+Treat every credential you ﬁnd as live. Don't paste one into an issue, a chat or a
+public place.
+AI is welcome. Use Claude, Copilot or anything else. You must be able to explain
+every line you submit.
+Ask questions. Reply on the email thread at any point in the window. Good
+questions count in your favour.
+Where to start
+Six places to look. Each one hides at least one problem. Some are in the code, some in the
+Dockerﬁle or the Kubernetes manifests, and one is in the repository's past.
+Who can see what
+Log in as each seeded user.
+Can one customer reach
+another customer's data?
+Can a regular user do what
+only an admin should?
+What the code trusts
+Follow what a user sends,
+from the request all the way
+to the database. Check what
+the app accepts as proof of
+who you are.
+Where secrets live
+Conﬁg ﬁles, environment
+variables, Kubernetes
+objects, and the git history.
+Deleted isn't the same as
+gone.
+How much power things
+have
+Who the container runs as,
+what the pod is allowed to
+do, and what it can reach on
+the host and in the cluster.
+What the app gives away
+Open ports, public pages,
+health checks and error
+messages. What would an
+outsider learn from each?
+What it depends on
+Library versions with known
+problems. Upgrading is part
+of the ﬁx, and so is checking
+nothing broke.
+DataGenie · Harden the Lamp 2 / 5
+
+--- PAGE 3 ---
+The work
+Five stages, in this order. You won't ﬁx everything in ﬁve hours, and we don't expect you to. A
+few problems ﬁxed well and explained clearly beat a long list half-done. What you choose to ﬁx
+ﬁrst tells us more than how much you ﬁx.
+1 Find
+Run a scanner or two and read the code, the Dockerﬁle and the Kubernetes manifests.
+List what you ﬁnd, each with a severity and how you'd reproduce it. Some scanner hits
+don't matter here. If you spot one, say why.
+2 Fix
+Work from the most dangerous problem down, across the app, the container and the
+manifests. Keep each ﬁx in its own small commit with a clear message. The test suite
+must stay green. If a ﬁx needs a decision you can't make, write it down and move on. If
+a ﬁx means rewriting git history, don't do it on this repository. Put the exact commands
+in FINDINGS.md  instead.
+3 Prove
+For your most important ﬁxes, show the attack working before and failing after. A curl
+command is ﬁne. A test that fails on the old code and passes on yours is even better.
+Then check that the app still comes up on your local cluster with your hardened
+manifests.
+4 Write it up
+One ﬁle, FINDINGS.md , for the platform lead. Include your short answer to the incident
+question below.
+5 Record your video
+Up to 10 minutes, screen and voice. Walk us through how you approached the
+problem, what you ﬁxed ﬁrst and why, one attack shown before and after your ﬁx, and
+what you'd do with another day. Unedited is ﬁne. We care about your thinking, not
+production quality.
+DataGenie · Harden the Lamp 3 / 5
+
+--- PAGE 4 ---
+THE INCIDENT QUESTION · HALF A PAG E IS PLENTY
+You find a cloud credential committed in this repository's history. What do
+you do in the first hour, in order, and why that order?
+IF YOU HAVE TIME LEFT · OPTIONAL
+Add a pre-commit hook that blocks secrets from being committed, or a NetworkPolicy so
+only the API can reach the database. Neither is needed to do well.
+What to submit
+Your commits Pushed to a branch, with a pull request into main . One pull request
+for everything is ﬁne.
+FINDINGS.md What you found, how serious each one is, and what you did about it
+(ﬁxed, left alone, or needs a decision) with a line on why.
+… in the same file Scanner counts before and after, your answer to the incident
+question, and a few lines on how you used AI, including where it got
+something wrong.
+Video link At the top of FINDINGS.md . Unlisted YouTube, Google Drive or
+Loom, viewable by anyone with the link. Keep real credentials oﬀ the
+screen.
+Stuck on setup for more than 30 minutes? Message Devesh. Setup time doesn't count against
+you.
+Tools that might help
+Trivy pip-audit Semgrep Bandit Gitleaks TruﬄeHog Checkov
+kube-score Burp Suite curl
+None of these are required. Pick what ﬁts, and tell us why you picked it.
+DataGenie · Harden the Lamp 4 / 5
+
+--- PAGE 5 ---
+How we'll judge it
+Finding and ﬁxing what matters 45
+Did the most dangerous problems get ﬁxed ﬁrst? Can you tell real risk from scanner noise?
+Fix quality 15
+Fixes hold, sit at the right layer and leave everything else working.
+Video and write-up 15
+Your video makes your thinking clear, and someone could act on FINDINGS.md  without talking to
+you.
+Call 15
+You can explain every change, and talk through one scenario with us live.
+Containers and Kubernetes 10
+The Dockerﬁle and manifests get the same care as the application code, and the app still runs.
+Lamp is a training repository with deliberately planted problems. It is not DataGenie's code, and nothing in it
+touches a real system.
+Good luck, Tanvee. We're looking forward to seeing how you think.
+DataGenie · Harden the Lamp 5 / 5
