@@ -5,6 +5,7 @@ explicit port lists, time limits, and a reduced environment. Active tool adapter
 not be added here until they can obey the same scope and egress policy.
 """
 import ipaddress
+import json
 import os
 import shutil
 import subprocess
@@ -43,9 +44,13 @@ def tool_inventory() -> list[dict]:
                  "amass": "VULNEX_AMASS_BIN", "zap": "VULNEX_ZAP_BIN",
                  "nuclei": "VULNEX_NUCLEI_BIN"}
     output = []
+    docker_runtime = bool(_tool_path("docker", "VULNEX_DOCKER_BIN"))
     for key, binary, purpose, integrated in specs:
         available = bool(_tool_path(binary, env_names.get(key, "VULNEX_UNUSED_TOOL_BIN")))
-        output.append({"id": key, "available": available, "integrated": integrated, "purpose": purpose})
+        container_image = config.NUCLEI_DOCKER_IMAGE if key == "nuclei" else config.ZAP_DOCKER_IMAGE if key == "zap" else None
+        container_available = docker_runtime and ((key == "nuclei" and nuclei_docker_available()) or (key == "zap" and zap_docker_available()))
+        output.append({"id": key, "available": available, "container_available": container_available,
+                       "container_image": container_image, "integrated": integrated, "purpose": purpose})
     for key, binary, purpose, integrated in (
         ("docker", "docker", "local container runtime; used only by explicit local integrations", False),
         ("kubectl", "kubectl", "local Kubernetes CLI; runtime cluster inspection is not automatic", False),
@@ -90,6 +95,92 @@ def _run_command(args: list[str], timeout_s: float, should_stop=None) -> subproc
             return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
         except subprocess.TimeoutExpired:
             continue
+
+
+def nuclei_docker_scan(target_url: str, *, should_stop=None) -> list[dict]:
+    """Run Nuclei in an isolated Docker container when explicitly enabled.
+
+    The caller must have already validated target_url with ScopeGate. This path
+    uses only the reviewed template directory supplied by configuration and
+    returns JSONL observations; it never expands scope or follows candidates.
+    """
+    if not config.NUCLEI_ENABLED:
+        raise PermissionError("Nuclei Docker execution is disabled; set VULNEX_ENABLE_NUCLEI=true after review")
+    docker = _tool_path("docker", "VULNEX_DOCKER_BIN")
+    if not docker:
+        raise FileNotFoundError("Docker is not installed or VULNEX_DOCKER_BIN is unset")
+    if not config.NUCLEI_TEMPLATE_DIR or not os.path.isdir(config.NUCLEI_TEMPLATE_DIR):
+        raise RuntimeError("VULNEX_NUCLEI_TEMPLATE_DIR must point to a reviewed template directory")
+    args = [docker, "run", "--rm", "--network", "host", "--read-only",
+            "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m", "--tmpfs", "/root/.config:rw,noexec,nosuid,size=8m",
+            "--cap-drop=ALL", "--security-opt", "no-new-privileges",
+            "-v", f"{config.NUCLEI_TEMPLATE_DIR}:/templates:ro",
+            config.NUCLEI_DOCKER_IMAGE, "-jsonl", "-silent", "-no-interactsh",
+            "-t", "/templates", "-u", target_url]
+    proc = _run_command(args, config.NUCLEI_TIMEOUT_S, should_stop)
+    if proc.returncode != 0:
+        raise RuntimeError(f"Nuclei Docker exited with code {proc.returncode}: {proc.stderr[-500:]}")
+    observations = []
+    for line in proc.stdout.splitlines():
+        try:
+            item = json.loads(line)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if isinstance(item, dict):
+            observations.append(item)
+    return observations
+
+
+def nuclei_docker_available() -> bool:
+    docker = _tool_path("docker", "VULNEX_DOCKER_BIN")
+    if not docker:
+        return False
+    try:
+        result = _run_command([docker, "image", "inspect", config.NUCLEI_DOCKER_IMAGE], 10)
+        return result.returncode == 0
+    except (OSError, TimeoutError):
+        return False
+
+
+def zap_docker_available() -> bool:
+    docker = _tool_path("docker", "VULNEX_DOCKER_BIN")
+    if not docker:
+        return False
+    try:
+        result = _run_command([docker, "image", "inspect", config.ZAP_DOCKER_IMAGE], 10)
+        return result.returncode == 0
+    except (OSError, TimeoutError):
+        return False
+
+
+def zap_docker_baseline(target_url: str, *, should_stop=None) -> list[dict]:
+    """Run ZAP's baseline (passive) scan and return its JSON alert report."""
+    if not config.ZAP_ENABLED:
+        raise PermissionError("ZAP Docker execution is disabled; set VULNEX_ENABLE_ZAP=true after review")
+    docker = _tool_path("docker", "VULNEX_DOCKER_BIN")
+    if not docker or not zap_docker_available():
+        raise FileNotFoundError("ZAP Docker image is not available")
+    report_dir = config.TOOLS_DIR / "runtime" / "zap"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    report = report_dir / "zap-report.json"
+    if report.exists():
+        report.unlink()
+    args = [docker, "run", "--rm", "--network", "host", "--read-only",
+            "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m", "--tmpfs", "/home/zap/.ZAP:rw,noexec,nosuid,size=16m",
+            "--cap-drop=ALL", "--security-opt", "no-new-privileges",
+            "-v", f"{report_dir}:/zap/wrk:rw", config.ZAP_DOCKER_IMAGE,
+            "zap-baseline.py", "-t", target_url, "-J", "/zap/wrk/zap-report.json", "-I"]
+    proc = _run_command(args, config.ZAP_TIMEOUT_S, should_stop)
+    if proc.returncode not in (0, 2):
+        raise RuntimeError(f"ZAP baseline exited with code {proc.returncode}: {proc.stderr[-500:]}")
+    if not report.exists():
+        return []
+    try:
+        payload = json.loads(report.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    alerts = payload.get("site", []) if isinstance(payload, dict) else []
+    return alerts if isinstance(alerts, list) else []
 
 
 def discover_subdomains(domain: str, should_stop=None) -> tuple[str | None, list[str]]:

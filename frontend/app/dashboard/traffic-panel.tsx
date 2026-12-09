@@ -14,7 +14,7 @@ type Technology = { host: string; hints: { name: string; source: string; confide
 type Drift = { previous_job_id?: number | null; message?: string; caveat?: string;
   findings?: { new: { key: string; severity: string }[]; not_observed_now: { key: string; severity: string }[]; unchanged: number };
   endpoints?: { new: string[]; not_observed_now: string[]; unchanged: number } };
-const API = (process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+const API = (process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8100").replace(/\/$/, "");
 async function call<T>(token: string, path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API}/api/v2${path}`, {
     ...init, headers: { ...(init?.body ? { "Content-Type": "application/json" } : {}),
@@ -75,14 +75,13 @@ export default function TrafficPanel({ token, jobs }: { token: string; jobs: Job
     } catch (e) { setError(e instanceof Error ? e.message : "Could not load assessment traffic."); }
   }
   useEffect(() => { void refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, jobId, offset]);
   const selectedJob = jobs.find((job) => job.id === jobId);
   useEffect(() => {
     if (selectedJob?.state !== "running") return;
     const timer = window.setInterval(() => void refresh(), 2500);
     return () => window.clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // (Removed eslint-disable-next-line)
   }, [jobId, selectedJob?.state]);
 
   async function sendRepeater(event: FormEvent) {

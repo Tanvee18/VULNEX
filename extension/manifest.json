@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "VULNEX Companion",
+  "version": "0.2.0",
+  "description": "Passive, authorization-aware browser observations for VULNEX.",
+  "permissions": ["storage", "tabs", "webRequest", "alarms"],
+  "host_permissions": ["<all_urls>"],
+  "background": {"service_worker": "background.js", "type": "module"},
+  "action": {"default_popup": "popup.html"},
+  "content_security_policy": {"extension_pages": "script-src 'self'; object-src 'self'"}
+}

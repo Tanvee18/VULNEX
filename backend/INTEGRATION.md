@@ -19,14 +19,12 @@ app.include_router(core_router)  # new routes live under /api/v2
 CORS: make sure your existing CORSMiddleware has `allow_headers=["*"]` (or includes "Authorization") and
 `allow_methods=["*"]`, otherwise the browser will block login/job calls from http://localhost:3000.
 
-## 4. Close the open hole in the OLD scope endpoint
-Your existing `POST /api/scope/register` is unauthenticated. Minimal fix in `main.py`:
-```python
-from fastapi import Depends
-from vulnex_core.auth import require_roles
-# add to the existing route decorator's function signature:
-#   def register_scope(..., _admin: dict = Depends(require_roles("admin"))):
-```
+## 4. No legacy scope endpoint to protect
+The old `POST /api/scope/register` endpoint does not exist in vulnex_core. The new authorization flow uses:
+- `POST /api/v2/authorizations` - create authorization (requires operator role)
+- `POST /api/v2/authorizations/{id}/verify` - prove ownership via DNS TXT or well-known
+- `POST /api/v2/authorizations/{id}/revoke` - revoke authorization
+
 The old `POST /api/discovery/run` can stay as the "Simulated" demo path until the dashboard moves to /api/v2.
 
 ## 5. Run

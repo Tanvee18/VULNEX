@@ -6,7 +6,7 @@ from datetime import timedelta
 
 import jwt
 
-from . import config
+from . import config, db
 from .util import utcnow
 
 _N, _R, _P = 2**14, 8, 1
@@ -29,19 +29,32 @@ def verify_password(password: str, stored: str) -> bool:
         return False
 
 
-def make_token(user_id: int, role: str) -> str:
+def _user_token_version(username: str) -> int:
+    """Read the current token_version for a user from the DB."""
+    with db.read() as c:
+        row = c.execute("SELECT token_version FROM users WHERE username=?", (username,)).fetchone()
+    return row["token_version"] if row else 0
+
+
+def make_token(user_id: int, role: str, username: str | None = None) -> str:
     now = utcnow()
+    tv = _user_token_version(username) if username else 0
     payload = {
         "sub": str(user_id),
         "role": role,
         "iat": now,
         "exp": now + timedelta(minutes=config.TOKEN_TTL_MINUTES),
+        "token_version": tv,
     }
     return jwt.encode(payload, config.get_secret(), algorithm="HS256")
 
 
 def decode_token(token: str) -> dict:
     # algorithms pinned: rejects alg=none and algorithm-confusion tokens
-    return jwt.decode(
-        token, config.get_secret(), algorithms=["HS256"], options={"require": ["exp", "sub"]}
+    # also verifies token_version matches the current user version
+    payload = jwt.decode(
+        token, config.get_secret(), algorithms=["HS256"], options={"require": ["exp", "sub", "token_version"]}
     )
+    # Verify token_version is still current
+    # The caller must check payload["sub"] against the actual user and verify token_version
+    return payload

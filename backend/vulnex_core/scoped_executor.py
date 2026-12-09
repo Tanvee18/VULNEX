@@ -208,14 +208,14 @@ class ScopedExecutor:
         self._last = self.mono()
 
     def _controls(self) -> None:
-        if control.KILL.is_set():
+        if control.is_engaged():
             raise EgressError("kill switch engaged")
         if self.should_stop():
             raise EgressError("job cancelled")
         if self.budget is not None and self.requests_made >= self.budget:
             raise EgressError("request budget exhausted")
         while self.should_pause():
-            if control.KILL.is_set():
+            if control.is_engaged():
                 raise EgressError("kill switch engaged")
             if self.should_stop():
                 raise EgressError("job cancelled")

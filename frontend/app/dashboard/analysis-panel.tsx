@@ -1,0 +1,7 @@
+"use client";
+
+type Finding = { id: number; title: string; severity: string; analysis?: { source: string; summary: string; why_it_matters: string; remediation_steps: string[]; priority_rationale: string } };
+
+export default function AnalysisPanel({ findings }: { findings: Finding[] }) {
+  return <section className="rounded-2xl border border-slate-800 bg-[#111d31] p-6"><div><h2 className="text-xl font-bold">Finding analysis</h2><p className="mt-1 text-sm text-slate-400">Plain-language explanations generated from persisted finding metadata.</p></div><div className="mt-4 grid gap-3 md:grid-cols-2">{findings.filter(f => f.analysis).map(f => <article key={f.id} className="rounded-xl border border-cyan-500/20 bg-[#0b1424] p-4"><div className="flex justify-between gap-3"><h3 className="font-semibold">#{f.id} {f.title}</h3><span className="text-xs text-amber-200">{f.severity}</span></div><p className="mt-2 text-sm text-slate-300">{f.analysis?.summary}</p><p className="mt-2 text-sm text-slate-400">{f.analysis?.why_it_matters}</p><p className="mt-2 text-xs text-violet-200">{f.analysis?.priority_rationale}</p><ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-400">{f.analysis?.remediation_steps.map(step => <li key={step}>{step}</li>)}</ul><p className="mt-3 text-[11px] uppercase tracking-wide text-cyan-300">Source: {f.analysis?.source}</p></article>)}</div>{findings.length === 0 && <p className="mt-4 text-sm text-slate-500">Complete an assessment to generate finding analysis.</p>}</section>;
+}

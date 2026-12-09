@@ -13,6 +13,11 @@ from .util import iso
 SEVERITY_ORDER = ["critical", "high", "medium", "low", "info"]
 _SECRET_NAME = re.compile(r"(?:pass(?:word)?|secret|token|auth|session|api[_-]?key|credential|cookie)", re.I)
 
+# Contextual triage is deliberately separate from CVSS. These defaults are
+# conservative when an authorization does not provide business metadata.
+_SEVERITY_CONTEXT = {"critical": 1.0, "high": 0.8, "medium": 0.55, "low": 0.3, "info": 0.1}
+_CONFIDENCE_CONTEXT = {"high": 1.0, "medium": 0.7, "low": 0.4}
+
 
 def _redact_url(url: str) -> str:
     parts = urlsplit(url)
@@ -123,6 +128,41 @@ def priority_details(row, *, lab_mode: bool) -> dict:
                          "exposure": "2 for administrator-attested lab; otherwise provisional value 3"}}
 
 
+def contextual_risk_details(row, *, lab_mode: bool, asset_importance: float | None = None,
+                            threat_context: float | None = None) -> dict:
+    """Return an explainable business-context triage score, never a CVSS score.
+
+    ``asset_importance`` and ``threat_context`` are normalized 0..1 values for
+    future authorization/intelligence inputs. Until those inputs are supplied,
+    the model uses conservative documented defaults rather than inventing
+    business criticality. This makes prioritization useful while remaining
+    honest about what was and was not provided by the operator.
+    """
+    severity = _SEVERITY_CONTEXT.get(str(row["severity"]).lower(), 0.1)
+    confidence = _CONFIDENCE_CONTEXT.get(str(row["confidence"]).lower(), 0.5)
+    exposure = 0.25 if lab_mode else 0.75
+    importance = 0.5 if asset_importance is None else max(0.0, min(1.0, float(asset_importance)))
+    threat = 0.5 if threat_context is None else max(0.0, min(1.0, float(threat_context)))
+    weights = {"severity": 0.45, "confidence": 0.20, "exposure": 0.15,
+               "asset_importance": 0.10, "threat_context": 0.10}
+    components = {"severity": severity, "confidence": confidence, "exposure": exposure,
+                  "asset_importance": importance, "threat_context": threat}
+    contributions = {key: round(value * components[key] * 100, 1) for key, value in weights.items()}
+    score = round(sum(contributions.values()), 1)
+    return {
+        "score": score,
+        "scale": "0-100; contextual triage, not CVSS v3.1 or v4.0",
+        "components": components,
+        "weights": weights,
+        "weighted_contributions": contributions,
+        "defaults": {
+            "asset_importance": "0.5 because no business criticality was supplied",
+            "threat_context": "0.5 because no threat-intelligence context was supplied",
+            "exposure": "0.25 for an administrator-attested private lab; 0.75 otherwise",
+        },
+    }
+
+
 def curl_replay(evidence_row) -> str:
     req = json.loads(evidence_row["request_json"])
     if req.get("method") == "STATIC":
@@ -138,6 +178,105 @@ def stats() -> dict:
             "SELECT state, COUNT(*) n FROM scan_jobs GROUP BY state")}
         auths = c.execute("SELECT COUNT(*) n, SUM(status='verified') v FROM authorizations").fetchone()
         assets = c.execute("SELECT COUNT(DISTINCT asset) n FROM findings").fetchone()["n"]
+        priority_rows = c.execute(
+            "SELECT f.severity, f.confidence, COALESCE(a.lab_mode, 0) lab_mode "
+            "FROM findings f JOIN scan_jobs j ON j.id=f.job_id "
+            "LEFT JOIN authorizations a ON a.id=j.authorization_id WHERE f.status='open'"
+        ).fetchall()
+    priorities = [priority_details(row, lab_mode=bool(row["lab_mode"]))["score"] for row in priority_rows]
     return {"source": "real_records", "authorizations": {"total": auths["n"], "verified": auths["v"] or 0},
             "jobs_by_state": jobs, "findings_by_severity": {s: sev.get(s, 0) for s in SEVERITY_ORDER},
-            "total_findings": sum(sev.values()), "assets_with_findings": assets}
+            "total_findings": sum(sev.values()), "assets_with_findings": assets,
+            "top_priority": max(priorities) if priorities else None}
+
+
+def _redact_json_body(body: str) -> str:
+    """Redact known JSON-sensitive keys and high-entropy tokens from a JSON string."""
+    if not body:
+        return body
+    try:
+        data = json.loads(body)
+    except (json.JSONDecodeError, ValueError):
+        return body
+
+    # Define sensitive keys — always redact their values regardless of length
+    sensitive_keys = {
+        "password", "token", "secret", "api_key", "authorization",
+        "credential", "auth_token", "access_token", "refresh_token"
+    }
+
+    def redact_dict(d):
+        """Redact values for sensitive keys in a dict."""
+        result = {}
+        for k, v in d.items():
+            if k in sensitive_keys:
+                # Always redact the value for a sensitive key
+                if isinstance(v, str):
+                    v = "<redacted>"
+                elif isinstance(v, dict):
+                    v = redact_dict(v)
+                elif isinstance(v, list):
+                    v = [redact_item(item) for item in v]
+            elif isinstance(v, dict):
+                v = redact_dict(v)
+            elif isinstance(v, list):
+                v = [redact_item(item) for item in v]
+            result[k] = v
+        return result
+
+    def redact_item(item):
+        """Redact sensitive values in a single item (dict, list, or str)."""
+        if isinstance(item, dict):
+            return redact_dict(item)
+        elif isinstance(item, list):
+            return [redact_item(i) for i in item]
+        elif isinstance(item, str):
+            # Redact high-entropy tokens (>= 32 chars of alphanumeric/+/)
+            if len(item) >= 32 and re.match(r'^[A-Za-z0-9+/=]+$', item):
+                return "<redacted>"
+            return item
+        return item
+
+    def redact_value(value, path=""):
+        """Recursively redact values for sensitive keys."""
+        if isinstance(value, dict):
+            return redact_dict(value)
+        elif isinstance(value, list):
+            return [redact_item(i) for i in value]
+        elif isinstance(value, str):
+            # Redact high-entropy tokens (>= 32 chars of alphanumeric/+/)
+            if len(value) >= 32 and re.match(r'^[A-Za-z0-9+/=]+$', value):
+                return "<redacted>"
+            return value
+        return value
+
+    data = redact_value(data)
+    return json.dumps(data, ensure_ascii=False)
+
+
+def _redact_json(body: str) -> str:
+    """Redact known JSON-sensitive keys and high-entropy tokens from a JSON string.
+    Alias for _redact_json_body; kept for test compatibility."""
+    return _redact_json_body(body)
+
+
+def _redact_body(body: str) -> str:
+    """Redact high-entropy tokens and sensitive values from plain text body."""
+    if not body:
+        return body
+
+    # Redact high-entropy tokens (>= 32 chars of alphanumeric/base64/URL-safe)
+    high_entropy_pattern = r'[A-Za-z0-9+/\-_]{32,}'
+    body = re.sub(high_entropy_pattern, "<redacted>", body)
+
+    # Redact known sensitive patterns
+    sensitive_patterns = [
+        r'"password"\s*:\s*"[^"]*"',
+        r'"token"\s*:\s*"[^"]*"',
+        r'"secret"\s*:\s*"[^"]*"',
+        r'"api_key"\s*:\s*"[^"]*"',
+    ]
+    for pat in sensitive_patterns:
+        body = re.sub(pat, '"<redacted>"', body)
+
+    return body

@@ -79,6 +79,9 @@ class RawResponse:
     truncated: bool
 
 
+FetchResult = RawResponse
+
+
 class _PinnedHTTP(http.client.HTTPConnection):
     def __init__(self, host, port, ip, timeout):
         super().__init__(host, port, timeout=timeout)

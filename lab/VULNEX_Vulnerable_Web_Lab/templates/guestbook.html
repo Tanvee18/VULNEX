@@ -1,0 +1,1 @@
+{% extends "base.html" %}{% block content %}<div class="card"><h2>Guestbook</h2><form method="post"><textarea name="message" placeholder="Leave a message"></textarea><button>Post</button></form><h3>Messages</h3>{% for message in messages %}<p>{{ message|safe }}</p>{% endfor %}</div>{% endblock %}

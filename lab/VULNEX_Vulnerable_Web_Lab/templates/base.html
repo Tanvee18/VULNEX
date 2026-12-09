@@ -1,0 +1,13 @@
+<!doctype html><html><head><meta charset="utf-8"><title>VULNEX Vulnerable Lab</title>
+<style>
+body{font-family:Arial,sans-serif;max-width:950px;margin:35px auto;padding:0 18px;background:#f4f6fa;color:#182230}
+nav a{margin-right:14px} .card{background:white;padding:18px;margin:16px 0;border-radius:9px;box-shadow:0 1px 5px #ccd}
+input,textarea{display:block;margin:8px 0;padding:9px;width:min(560px,95%)}button{padding:9px 15px}
+.warning{background:#fff0d6;padding:12px;border-left:5px solid #d88b00}.muted{color:#586575}
+code{background:#edf0f5;padding:2px 5px}
+</style></head><body>
+<h1>VULNEX Vulnerable Web Lab</h1>
+<nav><a href="/">Home</a><a href="/login">Login</a><a href="/dashboard">Dashboard</a><a href="/api/users">Users API</a><a href="/guestbook">Guestbook</a><a href="/admin">Admin demo</a></nav>
+<div class="warning"><b>LOCAL TRAINING ONLY.</b> This application contains deliberate vulnerabilities and fake data. Keep it bound to 127.0.0.1. Never deploy it or expose it to a network.</div>
+{% block content %}{% endblock %}
+</body></html>

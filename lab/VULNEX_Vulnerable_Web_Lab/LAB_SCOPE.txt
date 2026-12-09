@@ -1,0 +1,1 @@
+Authorized target: http://127.0.0.1:5005 only. Synthetic data. No external scanning. Do not expose to LAN or internet.

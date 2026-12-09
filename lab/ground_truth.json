@@ -1,0 +1,11 @@
+{
+  "lab_only": true,
+  "target": "http://127.0.0.1:8081/",
+  "findings": [
+    {"check_id": "security-headers", "path": "/"},
+    {"check_id": "exposed-files", "path": "/.env"},
+    {"check_id": "exposed-files", "path": "/.git/HEAD"},
+    {"check_id": "api-spec-discovery", "path": "/openapi.json"},
+    {"check_id": "web-crawl", "path": "/search"}
+  ]
+}

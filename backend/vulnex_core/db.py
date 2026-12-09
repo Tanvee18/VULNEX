@@ -14,6 +14,7 @@ def configure(path) -> None:
 
 
 def connect() -> sqlite3.Connection:
+    _db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(_db_path, timeout=15, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
@@ -54,6 +55,30 @@ CREATE TABLE IF NOT EXISTS users(
   username TEXT NOT NULL UNIQUE,
   pw_hash TEXT NOT NULL,
   role TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  token_version INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS login_throttle(
+  username TEXT NOT NULL,
+  ip TEXT NOT NULL,
+  failures INTEGER NOT NULL DEFAULT 0,
+  locked_until REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (username, ip)
+);
+CREATE TABLE IF NOT EXISTS kill_switch(
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  engaged INTEGER NOT NULL DEFAULT 0,
+  engaged_at TEXT,
+  engaged_by TEXT,
+  reason TEXT
+);
+CREATE TABLE IF NOT EXISTS extension_observations(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  origin TEXT NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  observation_json TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'browser_extension',
+  confidence TEXT NOT NULL DEFAULT 'client_reported',
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS authorizations(
@@ -111,6 +136,18 @@ CREATE TABLE IF NOT EXISTS assets(
   first_seen TEXT NOT NULL,
   UNIQUE(job_id, hostname, asset_type, source)
 );
+CREATE TABLE IF NOT EXISTS ct_discoveries(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  authorization_id INTEGER NOT NULL REFERENCES authorizations(id) ON DELETE CASCADE,
+  hostname TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'certificate_transparency',
+  scope_status TEXT NOT NULL,
+  first_seen TEXT NOT NULL,
+  last_seen TEXT NOT NULL,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  UNIQUE(authorization_id, hostname, source)
+);
+CREATE INDEX IF NOT EXISTS ct_discovery_auth_time ON ct_discoveries(authorization_id, last_seen);
 CREATE TABLE IF NOT EXISTS evidence(
   id TEXT PRIMARY KEY,
   job_id INTEGER NOT NULL REFERENCES scan_jobs(id),
@@ -148,6 +185,7 @@ CREATE TABLE IF NOT EXISTS findings(
   description TEXT NOT NULL,
   remediation TEXT NOT NULL,
   confidence TEXT NOT NULL,
+  cvss_v4_vector TEXT,
   status TEXT NOT NULL DEFAULT 'open',
   evidence_id TEXT NOT NULL REFERENCES evidence(id),
   first_seen TEXT NOT NULL,
@@ -181,8 +219,19 @@ def init() -> None:
     conn = connect()
     try:
         conn.executescript(SCHEMA)
+        # Ensure kill_switch has the singleton row (id=1) for fail-closed default
+        conn.execute("INSERT OR IGNORE INTO kill_switch (id, engaged) VALUES (1, 0)")
+        user_columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
+        if "token_version" not in user_columns:
+            conn.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0")
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(scan_jobs)")}
         if "pause_requested" not in columns:
             conn.execute("ALTER TABLE scan_jobs ADD COLUMN pause_requested INTEGER NOT NULL DEFAULT 0")
+        finding_columns = {row["name"] for row in conn.execute("PRAGMA table_info(findings)")}
+        if "cvss_v4_vector" not in finding_columns:
+            conn.execute("ALTER TABLE findings ADD COLUMN cvss_v4_vector TEXT")
     finally:
         conn.close()
+    # Load kill switch state on startup
+    from .control import load_kill_switch_state
+    load_kill_switch_state()

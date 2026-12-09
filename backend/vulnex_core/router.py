@@ -1,10 +1,12 @@
 """Mountable API (prefix /api/v2). Existing /api/* routes are untouched."""
 from datetime import datetime, timezone
+import json
+from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from . import audit, auth, authorization, control, db, findings, jobs, redteam, security, traffic
+from . import analyst, audit, auth, authorization, config, control, db, findings, jobs, redteam, sarif, security, traffic, cvss
 from .authorization import Scope
 from .checks import CHECKS
 from .tool_adapters import tool_inventory
@@ -16,9 +18,22 @@ ANY_USER = Depends(auth.current_user)
 
 
 # ---------- models ----------
+# NIST-style common-password denylist (substring match, case-insensitive)
+_COMMON_PASSWORDS = {
+    "password", "admin", "root", "test", "guest", "demo", "default", "guest123",
+    "password123", "123456", "qwerty", "abc123", "monkey", "letmein", "welcome",
+    "shadow", "sunshine", "trustno1", "iloveyou", "princess", "football",
+    "charlie", "donald", "access", "hello", "charlie2", "nicolash",
+}
+
+def _is_common_password(pw: str) -> bool:
+    pw_lower = pw.lower()
+    return any(pw_lower.startswith(c) or c in pw_lower for c in _COMMON_PASSWORDS)
+
+
 class Credentials(BaseModel):
     username: str = Field(min_length=3, max_length=64)
-    password: str = Field(min_length=10, max_length=256)
+    password: str = Field(min_length=12, max_length=256)
 
 
 class NewUser(Credentials):
@@ -46,12 +61,39 @@ class JobCreate(BaseModel):
 
 class KillBody(BaseModel):
     engaged: bool
+    reason: str = ""
+
+
+class ExtensionObservation(BaseModel):
+    origin: str
+    url: str | None = None
+    method: str = "GET"
+    status_code: int | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    cookie_names: list[str] = Field(default_factory=list)
+    forms: list[dict] = Field(default_factory=list)
+    scripts: list[str] = Field(default_factory=list)
+
+
+_EXTENSION_SAFE_HEADERS = {
+    "content-security-policy", "server", "x-powered-by", "content-type",
+    "strict-transport-security", "x-frame-options", "x-content-type-options",
+    "referrer-policy", "permissions-policy",
+}
 
 
 class RepeaterBody(BaseModel):
     method: str = Field("GET", max_length=10)
     url: str = Field(min_length=1, max_length=2048)
     headers: dict[str, str] = Field(default_factory=dict)
+
+
+class CvssV4Body(BaseModel):
+    vector: str = Field(min_length=20, max_length=512)
+
+
+class FindingCvssV4Body(CvssV4Body):
+    reviewed: bool = True
 
 
 def _guard(fn, *a, **kw):
@@ -77,16 +119,17 @@ def bootstrap(body: Credentials):
 
 
 @router.post("/auth/login")
-def login(body: Credentials):
-    auth.check_login_allowed(body.username)
+def login(body: Credentials, request: Request):
+    client_ip = request.client.host if request.client else "unknown"
+    auth.check_login_allowed(body.username, client_ip)
     with db.read() as c:
         row = c.execute("SELECT * FROM users WHERE username=?", (body.username,)).fetchone()
     ok = bool(row) and security.verify_password(body.password, row["pw_hash"])
-    auth.record_login(body.username, ok)
+    auth.record_login(body.username, ok, client_ip)
     audit.append(body.username, "auth.login" if ok else "auth.login_failed", {})
     if not ok:
         raise HTTPException(401, "Invalid credentials")
-    return {"access_token": security.make_token(row["id"], row["role"]), "token_type": "bearer", "role": row["role"]}
+    return {"access_token": security.make_token(row["id"], row["role"], row["username"]), "token_type": "bearer", "role": row["role"]}
 
 
 @router.get("/auth/me")
@@ -94,10 +137,20 @@ def me(user: dict = ANY_USER):
     return user
 
 
+@router.post("/auth/logout")
+def logout(user: dict = ANY_USER):
+    """Increment the user's token_version so all existing tokens become invalid."""
+    with db.tx() as c:
+        c.execute("UPDATE users SET token_version = token_version + 1 WHERE username=?", (user["username"],))
+    return {"revoked": True}
+
+
 @router.post("/auth/users")
 def create_user(body: NewUser, admin: dict = ADMIN):
     if body.role not in auth.ROLES:
         raise HTTPException(400, f"role must be one of {auth.ROLES}")
+    if _is_common_password(body.password):
+        raise HTTPException(400, "Password is on the common-password denylist")
     try:
         with db.tx() as c:
             c.execute("INSERT INTO users(username,pw_hash,role,created_at) VALUES (?,?,?,datetime('now'))",
@@ -147,6 +200,25 @@ def revoke_authorization(auth_id: int, user: dict = OPERATOR):
     return {"revoked": True}
 
 
+@router.get("/ct/discoveries")
+def list_ct_discoveries(limit: int = 200, user: dict = ANY_USER):
+    """Return persisted CT sightings owned by the caller (admin can see all)."""
+    limit = max(1, min(limit, 1000))
+    query = """SELECT c.id,c.authorization_id,c.hostname,c.source,c.scope_status,c.first_seen,c.last_seen,c.metadata_json
+               FROM ct_discoveries c JOIN authorizations a ON a.id=c.authorization_id"""
+    params: list[object] = []
+    if user["role"] != "admin":
+        query += " WHERE a.requested_by=?"
+        params.append(user["id"])
+    query += " ORDER BY c.last_seen DESC, c.id DESC LIMIT ?"
+    params.append(limit)
+    with db.read() as conn:
+        rows = conn.execute(query, params).fetchall()
+    return [{"id": row["id"], "authorization_id": row["authorization_id"], "hostname": row["hostname"],
+             "source": row["source"], "scope_status": row["scope_status"], "first_seen": row["first_seen"],
+             "last_seen": row["last_seen"], "metadata": json.loads(row["metadata_json"] or "{}")} for row in rows]
+
+
 # ---------- jobs ----------
 @router.get("/checks")
 def list_checks(user: dict = ANY_USER):
@@ -156,6 +228,103 @@ def list_checks(user: dict = ANY_USER):
 @router.get("/tools")
 def list_tools(user: dict = ANY_USER):
     return tool_inventory()
+
+
+@router.get("/capabilities")
+def list_capabilities(user: dict = ANY_USER):
+    tools = {item["id"]: item for item in tool_inventory()}
+    return {
+        "source": "runtime_capability_matrix",
+        "capabilities": [
+            {"id": "authorization_scope", "status": "implemented", "detail": "Verified authorization, scope, rate limits, and kill switch."},
+            {"id": "nmap_inventory", "status": "implemented" if tools.get("nmap", {}).get("available") else "unavailable"},
+            {"id": "certificate_transparency", "status": "continuous" if config.CT_POLL_S > 0 else "per_assessment", "detail": "Passive, scope-filtered CT candidate discovery; continuous worker polling is enabled only when VULNEX_CT_POLL_S is greater than zero."},
+            {"id": "nuclei", "status": "opt_in" if tools.get("nuclei", {}).get("container_available") else "unavailable", "detail": "Reviewed-template Docker path; disabled by default."},
+            {"id": "zap_baseline", "status": "opt_in" if tools.get("zap", {}).get("container_available") else "unavailable", "detail": "Passive baseline Docker path; disabled by default."},
+            {"id": "safe_lab_validation", "status": "implemented", "detail": "GET-only XSS, API disclosure, JWT, and lab SSRF simulation probes."},
+            {"id": "bola_confirmation", "status": "requires_approved_test_identities", "detail": "OpenAPI candidates are reported; cross-user confirmation is not automatic."},
+            {"id": "sqli_confirmation", "status": "lab_candidate_only", "detail": "One inert quote GET probe may report a database error candidate in an attested lab; no exploit confirmation is attempted."},
+            {"id": "cvss_v4", "status": "implemented", "detail": "CVSS v4.0 Base/Threat/Environmental vectors are evaluated with the FIRST MacroVector reference algorithm; contextual priority remains separate."},
+            {"id": "finding_analysis", "status": "rule_based", "detail": "Deterministic plain-language impact, remediation, confidence, and priority explanations; no remote AI provider is assumed."},
+            {"id": "extension_observations", "status": "implemented", "detail": "Authorization-gated passive observations with authenticated listing."},
+            {"id": "transparent_reporting", "status": "implemented", "detail": "JSON, SARIF, and Markdown reports include not-tested stages."},
+        ],
+    }
+
+
+@router.post("/cvss/v4/score")
+def score_cvss_v4(body: CvssV4Body, user: dict = ANY_USER):
+    """Score an explicitly supplied CVSS v4.0 vector for report preparation."""
+    try:
+        return cvss.evaluate_v4(body.vector)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.get("/extension/authorization")
+def extension_authorization(origin: str, user: dict = OPERATOR):
+    parsed = urlsplit(origin)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.path not in ("", "/"):
+        raise HTTPException(400, "invalid origin")
+    with db.read() as conn:
+        rows = conn.execute("SELECT id FROM authorizations WHERE requested_by=? AND status='verified'", (user["id"],)).fetchall()
+    for row in rows:
+        record = authorization.load(row["id"])
+        if record and record.scope and parsed.hostname in record.scope.domains:
+            return {"authorized": True, "authorization_id": record.id, "origin": f"{parsed.scheme}://{parsed.netloc}"}
+    return {"authorized": False, "reason": "not authorized - nothing is sent"}
+
+
+@router.post("/extension/observations")
+def extension_observation(body: ExtensionObservation, user: dict = OPERATOR):
+    status = extension_authorization(body.origin, user)
+    if not status.get("authorized"):
+        raise HTTPException(403, "origin is not covered by an active verified authorization")
+    # Enforce the passive-collection contract server-side as well as in the
+    # browser extension. A compromised/outdated extension must not be able to
+    # persist cookies, authorization headers, request bodies, or arbitrary
+    # sensitive response headers.
+    safe_headers = {
+        str(name).lower(): str(value)[:1024]
+        for name, value in body.headers.items()
+        if str(name).lower() in _EXTENSION_SAFE_HEADERS
+    }
+    safe_observation = {
+        "origin": body.origin,
+        "url": body.url or body.origin,
+        "method": body.method.upper()[:10] if body.method else "GET",
+        "status_code": body.status_code if body.status_code is not None and 100 <= body.status_code <= 599 else None,
+        "headers": safe_headers,
+        "cookie_names": [],
+        "forms": [],
+        "scripts": [str(script)[:512] for script in body.scripts[:50]],
+        "source": "browser_extension",
+        "confidence": "client_reported",
+    }
+    with db.tx() as conn:
+        conn.execute("INSERT INTO extension_observations(origin,user_id,observation_json,created_at) VALUES(?,?,?,datetime('now'))",
+                     (body.origin, user["id"], json.dumps(safe_observation)))
+    audit.append(user["username"], "extension.observation", {"origin": body.origin, "source": "browser_extension"})
+    return {"stored": True, "source": "browser_extension", "confidence": "client_reported", "finding_created": False}
+
+
+@router.get("/extension/observations")
+def list_extension_observations(limit: int = 100, user: dict = OPERATOR):
+    """Return the caller's redacted passive browser observations for review."""
+    limit = max(1, min(limit, 500))
+    with db.read() as conn:
+        rows = conn.execute(
+            "SELECT id, origin, observation_json, created_at FROM extension_observations "
+            "WHERE user_id=? ORDER BY id DESC LIMIT ?", (user["id"], limit)).fetchall()
+    output = []
+    for row in rows:
+        try:
+            observation = json.loads(row["observation_json"])
+        except (TypeError, json.JSONDecodeError):
+            observation = {}
+        output.append({"id": row["id"], "origin": row["origin"], "observation": observation,
+                       "created_at": row["created_at"]})
+    return output
 
 
 @router.post("/jobs")
@@ -291,6 +460,15 @@ def job_findings(job_id: int, user: dict = ANY_USER):
         for row in rows:
             item = dict(row)
             item["priority"] = findings.priority_details(row, lab_mode=bool(rec.lab_mode) if rec else False)
+            item["contextual_risk"] = findings.contextual_risk_details(row, lab_mode=bool(rec.lab_mode) if rec else False)
+            item["analysis"] = analyst.analyze(item)
+            if row["cvss_v4_vector"]:
+                try:
+                    item["cvss_v4"] = cvss.evaluate_v4(row["cvss_v4_vector"])
+                except ValueError:
+                    item["cvss_v4"] = {"status": "invalid_vector", "vector": row["cvss_v4_vector"]}
+            else:
+                item["cvss_v4"] = {"status": "not_assigned"}
             item["evidence_ids"] = [r["evidence_id"] for r in c.execute(
                 "SELECT evidence_id FROM finding_evidence WHERE finding_id=? ORDER BY attached_at", (row["id"],)
             ).fetchall()]
@@ -300,14 +478,71 @@ def job_findings(job_id: int, user: dict = ANY_USER):
     return output
 
 
+@router.put("/jobs/{job_id}/findings/{finding_id}/cvss-v4")
+def assign_finding_cvss_v4(job_id: int, finding_id: int, body: FindingCvssV4Body, user: dict = OPERATOR):
+    """Attach a reviewed CVSS v4 vector to a finding; never infer one from severity."""
+    job = _guard(jobs.get_job, job_id)
+    if user["role"] != "admin" and job["requested_by"] != user["id"]:
+        raise HTTPException(404, "job not found")
+    try:
+        scored = cvss.evaluate_v4(body.vector)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    with db.tx() as conn:
+        row = conn.execute("SELECT id FROM findings WHERE id=? AND job_id=?", (finding_id, job_id)).fetchone()
+        if not row:
+            raise HTTPException(404, "finding not found")
+        conn.execute("UPDATE findings SET cvss_v4_vector=? WHERE id=?", (scored["vector"], finding_id))
+        audit.append(user["username"], "finding.cvss_v4_assigned", {"job": job_id, "finding": finding_id,
+                                                                       "score": scored["score"]}, conn)
+    return {"finding_id": finding_id, "cvss_v4": scored}
+
+
 @router.get("/jobs/{job_id}/report")
 def job_report(job_id: int, user: dict = ANY_USER):
     job = _guard(jobs.get_job, job_id)
     if user["role"] != "admin" and job["requested_by"] != user["id"]:
         raise HTTPException(404, "job not found")
+    not_tested = [{"stage": stage["stage_key"], "status": stage["status"],
+                   "reason": stage.get("error") or stage.get("summary", {}).get("reason", "")}
+                  for stage in job.get("stages", []) if stage["status"] in ("skipped", "failed", "blocked")]
     return {"generated_at": datetime.now(timezone.utc).isoformat(),
             "assessment": job, "coverage": job["coverage_summary"],
-            "findings": job_findings(job_id, user)}
+            "not_tested": not_tested, "findings": job_findings(job_id, user)}
+
+
+@router.get("/jobs/{job_id}/report/markdown")
+def job_report_markdown(job_id: int, user: dict = ANY_USER):
+    report = job_report(job_id, user)
+    assessment = report["assessment"]
+    lines = ["# VULNEX Authorized Assessment Report", "", f"Generated: {report['generated_at']}",
+             f"Target: `{assessment['target_url']}`", f"State: **{assessment['state']}**", "",
+             "## Coverage", "", f"{report['coverage']['completed_checks']}/{report['coverage']['planned_checks']} selected checks completed.", ""]
+    if report["not_tested"]:
+        lines += ["## Not tested or incomplete", ""] + [f"- `{item['stage']}` ({item['status']}): {item['reason']}" for item in report["not_tested"]] + [""]
+    lines += ["## Findings", ""]
+    if not report["findings"]:
+        lines.append("No findings were recorded.")
+    for finding in report["findings"]:
+        cvss_line = "CVSS v4: not assigned"
+        if finding.get("cvss_v4", {}).get("score") is not None:
+            cvss_line = f"CVSS v4: **{finding['cvss_v4']['score']} ({finding['cvss_v4']['severity']})** — `{finding['cvss_v4']['vector']}`"
+        analysis = finding.get("analysis") or {}
+        lines += [f"### {finding['title']}", f"- Severity: **{finding['severity']}**", f"- Asset: `{finding['asset']}`",
+                  f"- Confidence: **{finding['confidence']}**",
+                  f"- {cvss_line}",
+                  f"- Contextual triage: **{finding.get('contextual_risk', {}).get('score', '—')}/100** (not CVSS)", "", finding["description"], "",
+                  f"**Analysis source:** {analysis.get('source', 'not available')}",
+                  f"**Why it matters:** {analysis.get('why_it_matters', 'Review the finding evidence.')}",
+                  f"**Priority rationale:** {analysis.get('priority_rationale', 'Use the severity, confidence, and contextual score.')}",
+                  f"**Remediation:** {finding['remediation']}", ""]
+    return Response("\n".join(lines), media_type="text/markdown")
+
+
+@router.get("/jobs/{job_id}/report/sarif")
+def job_report_sarif(job_id: int, user: dict = ANY_USER):
+    report = job_report(job_id, user)
+    return sarif.from_findings(report["findings"])
 
 
 @router.get("/evidence/{evidence_id}")
@@ -350,6 +585,8 @@ def guardrail_selftest(admin: dict = ADMIN):
 
 @router.post("/killswitch")
 def killswitch(body: KillBody, admin: dict = ADMIN):
-    control.KILL.set() if body.engaged else control.KILL.clear()
-    audit.append(admin["username"], "killswitch", {"engaged": body.engaged})
-    return {"engaged": control.KILL.is_set()}
+    if body.engaged:
+        control.engage_kill_switch(body.reason or "admin request", admin["username"])
+    else:
+        control.disengage_kill_switch(body.reason or "admin request", admin["username"])
+    return {"engaged": control.is_engaged()}

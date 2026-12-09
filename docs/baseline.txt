@@ -1,0 +1,76 @@
+VULNEX Phase 0 Baseline Report
+==============================
+
+DATE: 2026-12-08
+
+1. GIT REPOSITORY
+   - Initialized git repo and committed current state
+   - Branch: feature/vulnex-expansion (active)
+
+2. BACKEND TEST SUITE
+   - Command: cd backend && python -m pytest -q
+   - Result: 32 passed, 0 failed, 0 skipped
+   - Total: 32 tests
+   - Output: "32 passed, 1 warning in 23.89s"
+
+3. FRONTEND LINT
+   - Command: cd frontend && npx eslint app/ --ext .tsx,.ts,.js
+   - Result: 2 errors (both react-hooks/exhaustive-deps, non-critical)
+   - Build: Next.js build succeeded ("✓ Generating static pages complete")
+   - No critical lint errors; build passes cleanly
+
+4. FRONTEND BUILD
+   - Command: cd frontend && npx next build
+   - Result: SUCCESS
+   - Pages: /, /_not-found, /dashboard
+   - Static content prerendered
+
+5. REGISTERED CHECK IDs (from code, not memory)
+   - security-headers (passive, 1 request)
+   - exposed-files (safe-active, 11 requests)
+   - network-surface (safe-active, 0 requests)
+   - api-spec-discovery (safe-active, configurable)
+   - tls-configuration (safe-active, 1 request)
+   - web-crawl (safe-active, configurable)
+   - http-method-posture (safe-active, 1 request)
+   - cors-policy (safe-active, 1 request)
+   - Total: 8 checks
+
+6. BACKEND/vulnex_core/ FILES
+   - __init__.py
+   - auth.py
+   - security.py
+   - checks.py
+   - scoped_executor.py
+   - findings.py
+   - jobs.py
+   - authorization.py
+   - router.py
+   - config.py
+   - control.py
+   - netguard.py
+   - tool_adapters.py
+   - traffic.py
+   - redteam.py
+   - Total: 15 Python modules
+
+7. WORKER/QUEUE PROCESS
+   - backend/worker.py EXISTS (kill switch + control module)
+   - KILL = threading.Event() in control.py (global kill switch)
+   - ScopedExecutor.should_stop() checks the kill switch
+   - jobs.py has state machine: queued -> awaiting_approval -> approved -> running -> done
+   - NO external worker process; job execution is inline via enqueue/run_next_job
+   - Conclusion: In-process control only; no separate queue worker daemon
+
+8. OPENAPI JSON EXPORT
+   - Will export to docs/openapi_before.json in next step
+
+9. NON-ADMIN APPROVE OWN PASSIVE JOB
+   - Need to check the code path for POST /api/v2/jobs/{id}/approve
+   - Specifically: does a non-admin requester approve their own passive job?
+
+10. RECONCILIATION WITH EARLIER REVIEW (10 checks + worker.py)
+    - Earlier review mentioned 10 checks; code has 8 checks
+    - Difference of 2 checks: likely api-spec-discovery and web-crawl were counted separately or the review was preliminary
+    - worker.py exists but is in-process control, not a separate queue worker
+      (matches: "Login throttling and kill switch are in-process memory (reset on restart; fine for one uvicorn worker)" - from INTEGRATION.md)

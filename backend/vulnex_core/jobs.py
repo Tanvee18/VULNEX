@@ -4,7 +4,7 @@ import math
 import re
 from urllib.parse import urljoin, urlsplit
 
-from . import audit, authorization, config, control, db, findings, netguard, tool_adapters, traffic
+from . import audit, authorization, config, control, ct_monitor, db, findings, netguard, tool_adapters, traffic
 from .authorization import IMPACT_ORDER, host_in_domains
 from .checks import CHECKS, CheckContext
 from .scoped_executor import EgressError, ScopedExecutor, ScopeGate, ScopeViolation
@@ -325,7 +325,7 @@ def run_job(job_id: int, actor_name: str = "runner") -> None:
                 passive_tools = (tool_adapters.discover_subdomains, tool_adapters.discover_subdomains_amass)
                 all_candidates: dict[str, list[str]] = {}
                 tool_errors: dict[str, str] = {}
-                stop_tool = lambda: control.KILL.is_set() or _row(job_id)["state"] == "cancelled"
+                stop_tool = lambda: control.is_engaged() or _row(job_id)["state"] == "cancelled"
                 for discover in passive_tools:
                     try:
                         source, candidates = discover(rec.domain, should_stop=stop_tool)
@@ -337,6 +337,12 @@ def run_job(job_id: int, actor_name: str = "runner") -> None:
                         raise EgressError("kill switch engaged") from exc
                     except Exception as exc:
                         tool_errors[discover.__name__] = f"{type(exc).__name__}: {exc}"
+                try:
+                    ct_names = ct_monitor.discover(rec.domain)
+                    if ct_names:
+                        all_candidates["certificate_transparency"] = ct_names
+                except Exception as exc:
+                    tool_errors["certificate_transparency"] = f"{type(exc).__name__}: {exc}"
                 if not all_candidates:
                     passive_status = "failed" if tool_errors else "skipped"
                     _stage(job_id, "passive_discovery", passive_status, actor_name,
@@ -398,7 +404,7 @@ def run_job(job_id: int, actor_name: str = "runner") -> None:
                     try:
                         source, results = tool_adapters.nmap_tcp_connect(
                             sorted(ips), rec.scope.ports, plan["rate_limit_rps"],
-                            should_stop=lambda: control.KILL.is_set() or _row(job_id)["state"] == "cancelled")
+                            should_stop=lambda: control.is_engaged() or _row(job_id)["state"] == "cancelled")
                         ex.account_external(estimated_probes)
                         result_map = {(item["address"], item["port"]): item for item in results}
                         for ip in sorted(ips):
@@ -441,7 +447,11 @@ def run_job(job_id: int, actor_name: str = "runner") -> None:
         if "api-spec-discovery" in check_ids:
             _stage(job_id, "api_discovery", "running", actor_name, tool="VULNEX API schema probe")
             try:
-                CHECKS["api-spec-discovery"].run(ctx)
+                api_drafts = CHECKS["api-spec-discovery"].run(ctx)
+                if api_drafts:
+                    with db.tx() as c:
+                        for draft in api_drafts:
+                            findings.store(c, job_id, draft)
                 specs = [item for item in coverage if item.get("check_id") == "api-spec-discovery" and item.get("status") == "found"]
                 for spec in specs:
                     for operation in spec.get("operations", []):
@@ -478,7 +488,7 @@ def run_job(job_id: int, actor_name: str = "runner") -> None:
                                              "reason": exc.decision.code})
                         except EgressError:
                             current = _row(job_id)
-                            if control.KILL.is_set() or (current and current["state"] == "cancelled"):
+                            if control.is_engaged() or (current and current["state"] == "cancelled"):
                                 raise
                             coverage.append({"check_id": "api-spec-replay", "probe": path, "status": "failed",
                                              "reason": "Safe GET replay could not complete within assessment controls."})
@@ -530,12 +540,45 @@ def run_job(job_id: int, actor_name: str = "runner") -> None:
                         "observations": len(passive_drafts)})
 
         installed_tools = {item["id"]: item["available"] for item in tool_adapters.tool_inventory()}
-        _stage(job_id, "zap_passive", "skipped", actor_name, tool="OWASP ZAP",
-               summary={"reason": "ZAP is not installed" if not installed_tools.get("zap") else
-                        "ZAP adapter is gated until worker egress enforcement is configured."})
-        _stage(job_id, "nuclei_templates", "skipped", actor_name, tool="Nuclei",
-               summary={"reason": "Nuclei is not installed" if not installed_tools.get("nuclei") else
-                        "Nuclei is gated until a reviewed template allowlist and worker egress enforcement are configured."})
+        zap_ready = config.ZAP_ENABLED and tool_adapters.zap_docker_available()
+        if zap_ready:
+            _stage(job_id, "zap_passive", "running", actor_name, tool="OWASP ZAP Docker")
+            try:
+                alerts = tool_adapters.zap_docker_baseline(
+                    row["target_url"],
+                    should_stop=lambda: control.is_engaged() or _row(job_id)["state"] == "cancelled")
+                _stage(job_id, "zap_passive", "completed", actor_name, tool="OWASP ZAP Docker",
+                       summary={"alerts": len(alerts), "mode": "baseline/passive",
+                                "note": "ZAP baseline output is retained in the scanner stage; only the authorized target was supplied."})
+            except InterruptedError:
+                raise EgressError("ZAP stopped by assessment control")
+            except Exception as exc:
+                _stage(job_id, "zap_passive", "failed", actor_name, tool="OWASP ZAP Docker",
+                       error=f"{type(exc).__name__}: {exc}")
+        else:
+            _stage(job_id, "zap_passive", "skipped", actor_name, tool="OWASP ZAP",
+                   summary={"reason": "ZAP is unavailable or disabled; set VULNEX_ENABLE_ZAP=true after reviewing worker egress."})
+        nuclei_ready = config.NUCLEI_ENABLED and tool_adapters.nuclei_docker_available() and bool(config.NUCLEI_TEMPLATE_DIR)
+        if nuclei_ready:
+            _stage(job_id, "nuclei_templates", "running", actor_name, tool="Nuclei Docker")
+            try:
+                observations = tool_adapters.nuclei_docker_scan(
+                    row["target_url"],
+                    should_stop=lambda: control.is_engaged() or _row(job_id)["state"] == "cancelled")
+                _stage(job_id, "nuclei_templates", "completed", actor_name, tool="Nuclei Docker",
+                       summary={"observations": len(observations), "template_dir": config.NUCLEI_TEMPLATE_DIR,
+                                "note": "Nuclei observations are retained as scanner output; only reviewed templates were executed."})
+            except InterruptedError:
+                raise EgressError("Nuclei stopped by assessment control")
+            except Exception as exc:
+                _stage(job_id, "nuclei_templates", "failed", actor_name, tool="Nuclei Docker",
+                       error=f"{type(exc).__name__}: {exc}")
+        else:
+            reason = "Nuclei is not installed"
+            if tool_adapters.nuclei_docker_available():
+                reason = "Nuclei is available in Docker but disabled or no reviewed template directory is configured"
+            _stage(job_id, "nuclei_templates", "skipped", actor_name, tool="Nuclei",
+                   summary={"reason": reason})
 
         with db.tx() as c:
             c.execute("UPDATE scan_jobs SET coverage_json=?, requests_made=? WHERE id=?",

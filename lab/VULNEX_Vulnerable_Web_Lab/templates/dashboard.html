@@ -1,0 +1,1 @@
+{% extends "base.html" %}{% block content %}<div class="card"><h2>Dashboard</h2><p>Signed in as {{ session.username }} ({{ session.role }}).</p><p>Try <a href="/notes?id=1">note 1</a>, <a href="/notes?id=2">note 2</a>, and <a href="/notes?id=3">note 3</a> to test object authorization.</p><a href="/logout">Logout</a></div>{% endblock %}

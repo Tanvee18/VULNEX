@@ -1,0 +1,3 @@
+# VULNEX Companion
+
+Load this folder with Chrome or Edge using **Extensions → Developer mode → Load unpacked**. Start the VULNEX API on `http://127.0.0.1:8100`, sign in to VULNEX, copy the access token from the authenticated browser session, then paste it into the popup. Open an origin with a verified VULNEX authorization and click **Verify authorization**. Only then is passive collection enabled. Selected response headers and status codes are recorded; cookies and authorization headers are never collected. If the API is temporarily unavailable, up to 50 redacted observations are persisted in extension storage and retried by the extension alarm. Use **Disable collection** to stop it.

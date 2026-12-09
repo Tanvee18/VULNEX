@@ -11,6 +11,10 @@ from . import config
 from .findings import FindingDraft
 from .scoped_executor import EgressError, FetchResult, ScopedExecutor, ScopeViolation
 from .util import iso
+from .validation import run_lab_validation
+
+# CORS probe origins — read from config so VULNEX_CORS_PROBE_ORIGINS env var is respected
+CORS_PROBE_ORIGINS = config.CORS_PROBE_ORIGINS
 
 
 @dataclass
@@ -230,10 +234,23 @@ def run_api_spec_discovery(ctx: CheckContext) -> list[FindingDraft]:
                              "status": "found", "reason": f"OpenAPI/Swagger schema; {endpoint_count} path(s)",
                              "endpoint_count": endpoint_count, "operations": operations,
                              "declared_servers_untrusted": external_servers})
+        for operation in operations:
+            op_path = operation.get("path", "")
+            if "{" in op_path and operation.get("auth_declaration") in {"public_declared", "not_declared"}:
+                drafts = getattr(ctx, "_api_candidates", None)
+                if drafts is None:
+                    drafts = []
+                    setattr(ctx, "_api_candidates", drafts)
+                drafts.append(FindingDraft(
+                    "api-spec-discovery", "Potential broken object-level authorization candidate", "medium",
+                    f"OpenAPI operation {operation.get('method')} {op_path} contains an object identifier but declares no effective authentication requirement.",
+                    "Require authorization on every object access and verify the requested object belongs to the authenticated principal. Confirm with approved test identities before treating this as exploitable.",
+                    response, "CWE-639", "API1:2023 Broken Object Level Authorization", "low",
+                    excerpt_override="OpenAPI metadata only; no object access was attempted."))
     if found == 0 and not any(row.get("check_id") == "api-spec-discovery" for row in ctx.coverage):
         ctx.coverage.append({"check_id": "api-spec-discovery", "probe": "*", "status": "tested",
                              "reason": "No API schema found at configured paths"})
-    return []
+    return getattr(ctx, "_api_candidates", [])
 
 
 def run_tls_configuration(ctx: CheckContext) -> list[FindingDraft]:
@@ -334,22 +351,33 @@ def run_http_method_posture(ctx: CheckContext) -> list[FindingDraft]:
     return []
 
 
+CORS_PROBE_ORIGINS = config.CORS_PROBE_ORIGINS
+
 def run_cors_policy(ctx: CheckContext) -> list[FindingDraft]:
-    """Test whether the target reflects a benign untrusted Origin on a GET response."""
-    probe_origin = "https://vulnex.invalid"
-    response = ctx.executor.fetch(ctx.target_url, method="GET", headers={"Origin": probe_origin},
-                                  follow_redirects=False)
-    allowed_origin = response.headers.get("access-control-allow-origin", "").strip()
-    credentials = response.headers.get("access-control-allow-credentials", "").strip().lower() == "true"
-    ctx.coverage.append({"check_id": "cors-policy", "probe": "GET with synthetic Origin header",
-                         "status": "tested", "reason": "Origin reflected" if allowed_origin == probe_origin else
-                         "Origin was not reflected"})
-    if allowed_origin == probe_origin and credentials:
-        return [FindingDraft("cors-policy", "CORS reflects an untrusted Origin with credentials enabled", "medium",
-            f"The response reflected {probe_origin} and allowed credentials. This indicates a permissive CORS policy; the probe did not send user credentials, so authenticated data access was not tested.",
-            "Use an explicit allowlist of trusted origins, and enable credentialed CORS only for those origins.",
-            response, "CWE-942", "A05:2021 Security Misconfiguration", "medium",
-            excerpt_override="", rule_key="cors-origin-reflection")]
+    """Test whether the target reflects a benign untrusted Origin on a GET response, across multiple origins."""
+    findings = []
+    target = urlsplit(ctx.target_url)
+    target_origin = f"{target.scheme}://{target.netloc}"
+    hostname = target.hostname or "target"
+    target_lookalike = f"{target.scheme}://{hostname}.attacker.invalid"
+    probe_origins = list(dict.fromkeys([*config.CORS_PROBE_ORIGINS, target_lookalike, target_origin]))
+    for probe_origin in probe_origins:
+        response = ctx.executor.fetch(ctx.target_url, method="GET", headers={"Origin": probe_origin},
+                                      follow_redirects=False)
+        allowed_origin = response.headers.get("access-control-allow-origin", "").strip()
+        credentials = response.headers.get("access-control-allow-credentials", "").strip().lower() == "true"
+        ctx.coverage.append({"check_id": "cors-policy", "probe": f"GET with Origin {probe_origin}",
+                             "status": "tested", "reason": "Origin reflected" if allowed_origin == probe_origin else
+                             "Origin was not reflected"})
+        if allowed_origin == probe_origin and credentials and probe_origin != target_origin:
+            findings.append(FindingDraft("cors-policy", "CORS reflects an untrusted Origin with credentials enabled", "medium",
+                f"The response reflected {probe_origin} and allowed credentials. This indicates a permissive CORS policy; "
+                "the probe did not send user credentials, so authenticated data access was not tested.",
+                "Use an explicit allowlist of trusted origins, and enable credentialed CORS only for those origins.",
+                response, "CWE-942", "A05:2021 Security Misconfiguration", "medium",
+                excerpt_override="", rule_key="cors-origin-reflection"))
+    if findings:
+        return findings
     return []
 
 
@@ -401,5 +429,7 @@ CHECKS: dict[str, Check] = {
     "tls-configuration": Check("tls-configuration", "TLS certificate and protocol review", "safe-active", 1, run_tls_configuration),
     "web-crawl": Check("web-crawl", "Same-origin endpoint crawl", "safe-active", config.CRAWL_MAX_PAGES, run_web_crawl),
     "http-method-posture": Check("http-method-posture", "HTTP method posture (OPTIONS only)", "safe-active", 1, run_http_method_posture),
-    "cors-policy": Check("cors-policy", "CORS origin policy review", "safe-active", 1, run_cors_policy),
+    "cors-policy": Check("cors-policy", "CORS origin policy review", "safe-active",
+                          len(config.CORS_PROBE_ORIGINS) + 2, run_cors_policy),
+    "safe-validation": Check("safe-validation", "Guarded lab validation probes", "safe-active", 5, run_lab_validation),
 }
