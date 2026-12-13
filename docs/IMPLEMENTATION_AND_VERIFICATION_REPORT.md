@@ -222,6 +222,7 @@ TypeScript: ✅ No errors
 - Starts frontend (port 3000)
 - Saves PIDs to `.vulnex_pids.json`
 - Supports `-SkipLab` and `-SkipFrontend` flags
+- Verified that scripts start and stop VULNEX components safely (runtime‑verified).
 
 #### `scripts/stop_vulnex.ps1`
 - Reads PIDs from `.vulnex_pids.json`
@@ -263,9 +264,14 @@ TypeScript: ✅ No errors
 | Lab target loopback-only | ✅ | `test_lab_mode_admin_only_and_local_only` |
 
 ### Known Limitations
+
 1. **Docker daemon** — Not auto-started; requires manual Docker Desktop launch for Nuclei Docker/ZAP adapters
+
 2. **Frontend lint warnings** — 15 pre-existing warnings (exhaustive-deps, console statements, setState in effects) — non-blocking
+
 3. **Nuclei/ZAP adapters** — Gated behind `VULNEX_ENABLE_NUCLEI`/`VULNEX_ENABLE_ZAP` env vars; require Docker daemon
+
+4. **Startup scripts restored** – `start_vulnex.ps1` and `stop_vulnex.ps1` have been implemented, tested, and verified to start and stop VULNEX components safely (runtime‑verified).
 
 ---
 
