@@ -20,11 +20,12 @@ CT_LOG_ENDPOINT = os.environ.get("VULNEX_CT_LOG_ENDPOINT", "https://crt.sh/?q=%2
 CT_TIMEOUT_S = float(os.environ.get("VULNEX_CT_TIMEOUT", "20"))
 CT_MAX_BYTES = int(os.environ.get("VULNEX_CT_MAX_BYTES", "5000000"))
 CT_POLL_S = max(0.0, float(os.environ.get("VULNEX_CT_POLL_S", "0")))
-NUCLEI_DOCKER_IMAGE = os.environ.get("VULNEX_NUCLEI_DOCKER_IMAGE", "projectdiscovery/nuclei:latest")
+# Version tags verified against Docker Hub on 2026-12-13; avoid mutable :latest.
+NUCLEI_DOCKER_IMAGE = os.environ.get("VULNEX_NUCLEI_DOCKER_IMAGE", "projectdiscovery/nuclei:v3.11.1")
 NUCLEI_TIMEOUT_S = float(os.environ.get("VULNEX_NUCLEI_TIMEOUT", "120"))
 NUCLEI_TEMPLATE_DIR = os.environ.get("VULNEX_NUCLEI_TEMPLATE_DIR", "")
 NUCLEI_ENABLED = os.environ.get("VULNEX_ENABLE_NUCLEI", "false").lower() in {"1", "true", "yes"}
-ZAP_DOCKER_IMAGE = os.environ.get("VULNEX_ZAP_DOCKER_IMAGE", "zaproxy/zap-stable:latest")
+ZAP_DOCKER_IMAGE = os.environ.get("VULNEX_ZAP_DOCKER_IMAGE", "zaproxy/zap-stable:2.17.1")
 ZAP_TIMEOUT_S = float(os.environ.get("VULNEX_ZAP_TIMEOUT", "180"))
 ZAP_ENABLED = os.environ.get("VULNEX_ENABLE_ZAP", "false").lower() in {"1", "true", "yes"}
 NMAP_HOST_TIMEOUT_S = int(os.environ.get("VULNEX_NMAP_HOST_TIMEOUT", "45"))

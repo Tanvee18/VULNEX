@@ -1,6 +1,7 @@
-"""Intentionally vulnerable, fake-data training target. Loopback only."""
+"""Intentionally vulnerable, fake-data training target. Loopback only locally."""
 import argparse
 import json
+import os
 import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -55,13 +56,30 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, f"<h1>{BANNER}</h1><a href='/search?q=lab'>search</a><a href='/openapi.json'>api</a><a href='/hardened/'>hardened</a>", headers={"Server": "VULNEX-Lab/0.1", "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Credentials": "true", "Set-Cookie": "lab_session=fake; Path=/"})
 
 
+def validate_bind(host: str, container_mode: bool = False) -> None:
+    """Allow non-loopback bind only for an explicitly configured container.
+
+    Docker publishes the container port on host loopback (127.0.0.1); inside the
+    container the server must listen on 0.0.0.0 for that forwarding to work.
+    Normal local execution remains loopback-only.
+    """
+    if host in {"127.0.0.1", "localhost", "::1"}:
+        return
+    if container_mode and host == "0.0.0.0":
+        return
+    raise ValueError("local lab refuses non-loopback bind outside explicit container mode")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8081)
     args = parser.parse_args()
-    if args.host not in {"127.0.0.1", "localhost", "::1"}:
-        raise SystemExit("local lab refuses non-loopback bind")
+    container_mode = os.environ.get("VULNEX_LAB_CONTAINER") == "1"
+    try:
+        validate_bind(args.host, container_mode)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
 
 

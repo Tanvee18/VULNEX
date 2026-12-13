@@ -10,9 +10,10 @@
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $checks = @(
     @{ Name = "Python venv"; Command = Join-Path $repoRoot "backend\.venv\Scripts\python.exe"; Probe = @("--version") },
-    @{ Name = "Nmap"; Command = Join-Path $repoRoot ".tools\nmap\nmap.exe"; Probe = @("--version") },
+    @{ Name = "Nmap"; Command = Join-Path $repoRoot ".tools\bin\nmap.exe"; Probe = @("--version") },
     @{ Name = "Subfinder"; Command = Join-Path $repoRoot ".tools\bin\subfinder.exe"; Probe = @("-version") },
     @{ Name = "Amass"; Command = Join-Path $repoRoot ".tools\bin\amass.exe"; Probe = @("-version") },
+    @{ Name = "Nuclei"; Command = Join-Path $repoRoot ".tools\bin\nuclei.exe"; Probe = @("-version") },
     @{ Name = "Docker CLI"; Command = "docker"; Probe = @("--version") }
 )
 
@@ -49,7 +50,7 @@ if ($docker) {
     $server = & docker info --format '{{.ServerVersion}}' 2>$null
     if ($LASTEXITCODE -eq 0 -and $server) {
         Write-Host "[OK]   Docker daemon: $server"
-        foreach ($image in @("projectdiscovery/nuclei:latest", "zaproxy/zap-stable")) {
+        foreach ($image in @("projectdiscovery/nuclei:v3.11.1", "zaproxy/zap-stable:2.17.1")) {
             $id = & docker image inspect $image --format '{{.Id}}' 2>$null
             if ($LASTEXITCODE -eq 0 -and $id) { Write-Host ("[OK]   Docker image: {0}" -f $image) }
             else { Write-Host ("[MISS] Docker image: {0}" -f $image) }

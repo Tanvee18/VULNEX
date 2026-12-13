@@ -26,13 +26,20 @@ def reset_state_cache() -> None:
 
 
 def is_engaged() -> bool:
-    """Return true immediately for local engagement, otherwise poll shared state at most 1s old."""
-    # Fast path: if locally engaged, block immediately without DB round-trip
-    if KILL.is_set():
-        return True
+    """Return true if kill switch is engaged, consulting shared state (cached for up to 1s).
+
+    Local engagement (via engage_kill_switch) sets KILL and updates cache immediately.
+    Cross-process changes are visible within the cache window. DB failure = fail-closed.
+    """
     global _cached_engaged, _cache_until
     now = time.monotonic()
     with _state_lock:
+        # Fast path for local engagement: if KILL is set but cache hasn't caught up,
+        # trust KILL and update cache. This handles direct KILL.set() in tests and
+        # ensures local engagement blocks immediately without waiting for cache expiry.
+        if KILL.is_set() and not _cached_engaged:
+            _cached_engaged = True
+            _cache_until = now + _CACHE_SECONDS
         if now < _cache_until:
             return _cached_engaged
         try:

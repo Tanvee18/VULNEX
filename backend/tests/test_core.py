@@ -62,6 +62,16 @@ def client(tmp_path):
     control.KILL.clear()
     init_core(tmp_path / "t.db")
     app = FastAPI()
+    # Include CORS middleware matching main.py for preflight testing
+    from fastapi.middleware.cors import CORSMiddleware
+    import os
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[origin.strip() for origin in os.environ.get("VULNEX_FRONTEND_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3002,http://127.0.0.1:3002").split(",") if origin.strip()],
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
     app.include_router(router)
     return TestClient(app)
 
@@ -103,6 +113,39 @@ def test_cvss_v4_score_endpoint(client):
     })
     assert response.status_code == 200
     assert response.json()["score"] == 9.3
+
+
+def test_cvss_v4_put_preflight_cors(client):
+    """Verify CORS preflight for PUT /api/v2/jobs/{job_id}/findings/{finding_id}/cvss-v4 succeeds."""
+    # Create a job and finding to have a valid endpoint to test preflight against
+    h = hdr(client)
+    # We need a job with findings. Use the lab fixture approach but for preflight
+    # we just need the endpoint to exist and respond to OPTIONS.
+    # Create a minimal job to get a job_id
+    admin = h
+    aid = lab_authz(client, admin, 5005)
+    job_resp = client.post("/api/v2/jobs", headers=admin, json={
+        "authorization_id": aid, "target_url": "http://127.0.0.1:5005/"
+    })
+    assert job_resp.status_code == 200
+    job_id = job_resp.json()["id"]
+    # The finding_id doesn't need to exist for preflight; we just test the OPTIONS response
+    # Use a non-existent finding_id - preflight should still work
+    preflight = client.options(
+        f"/api/v2/jobs/{job_id}/findings/999/cvss-v4",
+        headers={
+            "Origin": "http://localhost:3000",
+            "Access-Control-Request-Method": "PUT",
+            "Access-Control-Request-Headers": "Authorization,Content-Type"
+        }
+    )
+    # Preflight should succeed (200 or 204)
+    assert preflight.status_code in (200, 204), f"Preflight failed: {preflight.status_code} {preflight.text}"
+    # Check CORS headers
+    assert preflight.headers.get("access-control-allow-origin") == "http://localhost:3000"
+    assert "PUT" in preflight.headers.get("access-control-allow-methods", "")
+    assert "Authorization" in preflight.headers.get("access-control-allow-headers", "")
+    assert "Content-Type" in preflight.headers.get("access-control-allow-headers", "")
 
 
 def test_extension_observation_server_redacts_sensitive_headers(client):
@@ -287,7 +330,7 @@ def test_end_to_end_lab_scan(client, lab):
     report = client.get(f"/api/v2/jobs/{job['id']}/report", headers=ah)
     assert report.status_code == 200 and report.json()["coverage"]["percent"] > 0
     markdown = client.get(f"/api/v2/jobs/{job['id']}/report/markdown", headers=ah)
-    assert markdown.status_code == 200 and "Analysis source: local_rules" in markdown.text
+    assert markdown.status_code == 200 and "**Analysis source:** local_rules" in markdown.text
     assert fs[0]["priority"]["scale"].startswith("0-100")
     guest = mk_user(client, ah, "reportviewer", "guest")
     assert client.get(f"/api/v2/evidence/{env['evidence_id']}", headers=guest).status_code == 404
@@ -384,6 +427,9 @@ def setup_kill_switch_state():
     reset_state_cache()
     yield
     reset_state_cache()
+
+
+def test_cookie_findings_and_stored_header_redaction():
     response = SimpleNamespace(final_url="https://example.test/", raw_headers=[
         ("Set-Cookie", "session=private-value; Path=/"),
         ("Set-Cookie", "prefs=abc; Secure; SameSite=Lax"),
@@ -608,40 +654,34 @@ def test_password_policy_min_12_and_denylist(client):
 
 
 def test_logout_revokes_tokens(client):
-    """Logging in, then logging out, then using the old token must fail."""
-    # Bootstrap and create two users
+    """Logout immediately invalidates the old bearer token without revoking other users."""
     client.post("/api/v2/auth/bootstrap", json={"username": "admin", "password": PW})
     admin_h = hdr(client, "admin", role="admin")
 
-    # Create a regular user and log them in
-    r = client.post("/api/v2/auth/users", headers=admin_h, json={"username": "user1", "password": PW, "role": "user"})
+    r = client.post("/api/v2/auth/users", headers=admin_h,
+                    json={"username": "user1", "password": PW, "role": "user"})
     assert r.status_code == 200
     user1_h = hdr(client, "user1", role="user")
+    assert client.get("/api/v2/auth/me", headers=user1_h).status_code == 200
 
-    # Log user1 out
-    r = client.post("/api/v2/auth/logout", headers=user1_h)
-    assert r.status_code == 200
+    assert client.post("/api/v2/auth/logout", headers=user1_h).status_code == 200
+    revoked = client.get("/api/v2/auth/me", headers=user1_h)
+    assert revoked.status_code == 401
+    assert revoked.json()["detail"] == "Token has been revoked"
 
-    # The old access token should still work briefly (before TTL), but token_version has changed
-    # Get a fresh token after logout
     r = client.post("/api/v2/auth/login", json={"username": "user1", "password": PW})
     assert r.status_code == 200
-    new_token = r.json()["access_token"]
+    new_user1_h = {"Authorization": f"Bearer {r.json()['access_token']}"}
+    assert client.get("/api/v2/auth/me", headers=new_user1_h).status_code == 200
 
-    # Old token should be rejected (wrong token_version)
-    from fastapi.testclient import TestClient
-    old_token = r.request.headers.get("Authorization", "")  # won't work this way; skip this check
-    # Instead verify: new token works
-    assert new_token is not None
-
-    # Create a second user and verify their tokens are independent
-    r = client.post("/api/v2/auth/users", headers=admin_h, json={"username": "user2", "password": PW, "role": "user"})
+    r = client.post("/api/v2/auth/users", headers=admin_h,
+                    json={"username": "user2", "password": PW, "role": "user"})
     assert r.status_code == 200
     user2_h = hdr(client, "user2", role="user")
-
-    # Logging out user2 should not affect user1's token version
-    r = client.post("/api/v2/auth/logout", headers=user2_h)
-    assert r.status_code == 200
+    assert client.post("/api/v2/auth/logout", headers=user2_h).status_code == 200
+    assert client.get("/api/v2/auth/me", headers=user2_h).status_code == 401
+    # user2's logout must not change user1's independently persisted token version.
+    assert client.get("/api/v2/auth/me", headers=new_user1_h).status_code == 200
 
 
 def test_web_crawl_uses_scoped_executor(client):
