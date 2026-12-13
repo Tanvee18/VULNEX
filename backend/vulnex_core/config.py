@@ -43,6 +43,10 @@ CORS_PROBE_ORIGINS = tuple(origin.strip() for origin in os.environ.get(
 ).split(",") if origin.strip())
 LOGIN_LOCKOUT_THRESHOLD = max(1, int(os.environ.get("VULNEX_LOGIN_LOCKOUT_THRESHOLD", "5")))
 LOGIN_LOCKOUT_SECONDS = max(1, int(os.environ.get("VULNEX_LOGIN_LOCKOUT_SECONDS", "60")))
+OLLAMA_ENABLED = os.environ.get("VULNEX_ENABLE_OLLAMA", "false").lower() in {"1", "true", "yes"}
+OLLAMA_ENDPOINT = os.environ.get("VULNEX_OLLAMA_ENDPOINT", "http://127.0.0.1:11434")
+OLLAMA_MODEL = os.environ.get("VULNEX_OLLAMA_MODEL", "llama3.1:8b")
+OLLAMA_TIMEOUT_S = max(1.0, min(float(os.environ.get("VULNEX_OLLAMA_TIMEOUT", "20")), 60.0))
 
 
 def get_secret() -> str:

@@ -1,98 +1,110 @@
+"""Reset an existing VULNEX administrator password from the local machine."""
+import argparse
 import getpass
-import sys
 import sqlite3
+import sys
 from pathlib import Path
 
-import vulnex_core.db as db
-import vulnex_core.security as security
-import vulnex_core.config as config
-import vulnex_core.audit as audit
+# Direct execution puts backend/scripts on sys.path, so add the package root.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from vulnex_core import audit, auth, config, db, security
+
+_COMMON_PASSWORDS = {
+    "password", "admin", "root", "test", "guest", "demo", "default", "guest123",
+    "password123", "123456", "qwerty", "abc123", "monkey", "letmein", "welcome",
+    "shadow", "sunshine", "trustno1", "iloveyou", "princess", "football", "charlie",
+    "donald", "access", "hello", "charlie2", "nicolash",
+}
 
 
-# --- Configuration ---
-ADMIN_USERNAME = "tanvee18"
+def _valid_password(password: str) -> bool:
+    lowered = password.lower()
+    return len(password) >= 12 and not any(
+        common in lowered or lowered.startswith(common) for common in _COMMON_PASSWORDS
+    )
 
 
-def reset_admin_password() -> None:
-    print("=" * 60)
-    print("VULNEX Secure Admin Password Reset CLI")
-    print("=" * 60)
+def reset_admin_password(username: str, new_password: str, actor: str = "local-admin") -> dict:
+    """Reset exactly one existing admin, revoke its tokens, clear its user bucket, and audit."""
+    if not _valid_password(new_password):
+        raise ValueError("Password must be 12+ characters and not match the common-password denylist")
+    username_key = auth.normalize_username(username)
+    password_hash = security.hash_password(new_password)
+
+    with db.tx() as conn:
+        admins = conn.execute(
+            "SELECT id, username, token_version FROM users WHERE username_norm=? AND role='admin'",
+            (username_key,),
+        ).fetchall()
+        if len(admins) != 1:
+            raise ValueError("No unique administrator account matches that username")
+        admin = admins[0]
+        conn.execute(
+            "UPDATE users SET pw_hash=?, token_version=token_version+1 WHERE id=?",
+            (password_hash, admin["id"]),
+        )
+        cleared = conn.execute(
+            "DELETE FROM login_throttle WHERE username=? AND ip='*'", (username_key,)
+        ).rowcount
+        audit.append(actor, "user.password_reset", {
+            "username": username_key,
+            "old_token_version": admin["token_version"],
+            "new_token_version": admin["token_version"] + 1,
+            "username_throttle_cleared": bool(cleared),
+        }, conn)
+    return {"username": admin["username"], "username_throttle_cleared": bool(cleared)}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("username", nargs="?", help="existing administrator username; prompted if omitted")
+    args = parser.parse_args()
+
+    print("VULNEX local administrator password reset")
     print(f"Using database: {config.DEFAULT_DB}")
-
-    # 1. Prompt for new password safely
     try:
-        print("Enter NEW secure password (must be 12+ chars and NOT on common denylist):")
-        new_password = getpass.getpass("Password: ")
-        print("Confirm new password:")
-        confirm_password = getpass.getpass("Confirm Password: ")
-    except Exception as e:
-        print(f"Error reading password input (Are you running this interactively?): {e}")
-        sys.exit(1)
+        db.init()
+        with db.read() as conn:
+            admins = conn.execute(
+                "SELECT username FROM users WHERE role='admin' ORDER BY id"
+            ).fetchall()
+    except sqlite3.Error as exc:
+        print(f"Database initialization failed: {exc}", file=sys.stderr)
+        return 1
 
-    # 2. Validation
-    if new_password != confirm_password:
-        print("Error: Passwords do not match.")
-        sys.exit(1)
-    if len(new_password) < 12:
-        print("Error: Password must be at least 12 characters long.")
-        sys.exit(1)
+    if not admins:
+        print("No administrator account exists in this database. No password was changed.", file=sys.stderr)
+        return 1
 
-    # Check against common password denylist (from router.py)
-    common_passwords = {
-        "password", "admin", "root", "test", "guest", "demo", "default", "guest123",
-        "password123", "123456", "qwerty", "abc123", "monkey", "letmein", "welcome",
-        "shadow", "sunshine", "trustno1", "iloveyou", "princess", "football", "charlie",
-        "donald", "access", "hello", "charlie2", "nicolash"
-    }
-    new_password_lower = new_password.lower()
-    if any(new_password_lower.startswith(c) or c in new_password_lower for c in common_passwords):
-        print("Error: Password is on the common-password denylist.")
-        sys.exit(1)
+    print("Administrator accounts in this database: " + ", ".join(row["username"] for row in admins))
+    username = args.username or input("Administrator username to reset: ").strip()
+    username_key = auth.normalize_username(username)
+    if not any(auth.normalize_username(row["username"]) == username_key for row in admins):
+        print("That username is not an administrator in this database. No password was changed.", file=sys.stderr)
+        return 1
 
-    # 3. Initialize database using shared configuration
-    db.init()
+    password = getpass.getpass("New password (12+ characters): ")
+    confirmation = getpass.getpass("Confirm new password: ")
+    if password != confirmation:
+        print("Passwords do not match. No password was changed.", file=sys.stderr)
+        return 2
+    if not _valid_password(password):
+        print("Password must be 12+ characters and not match the common-password denylist.", file=sys.stderr)
+        return 2
 
-    # 4. Find admin user
-    with db.read() as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT id, username, role, token_version FROM users WHERE username=?", (ADMIN_USERNAME,))
-        admin_row = cursor.fetchone()
-
-    if not admin_row:
-        print(f"Error: Administrator user '{ADMIN_USERNAME}' does not exist in the database.")
-        sys.exit(1)
-
-    print(f"Found admin user: {admin_row['username']} (id={admin_row['id']}, token_version={admin_row['token_version']})")
-
-    # 5. Reset password and increment token_version
     try:
-        new_pw_hash = security.hash_password(new_password)
+        result = reset_admin_password(username, password, f"local-admin:{getpass.getuser()}")
+    except (ValueError, sqlite3.Error) as exc:
+        print(f"Password reset failed: {exc}", file=sys.stderr)
+        return 1
 
-        with db.tx() as conn:
-            cursor = conn.cursor()
-
-            # Get current token_version
-            cursor.execute("SELECT token_version FROM users WHERE username=?", (ADMIN_USERNAME,))
-            current_version = cursor.fetchone()["token_version"]
-
-            # Update user and increment token_version
-            cursor.execute(
-                "UPDATE users SET pw_hash=?, token_version=token_version + 1 WHERE username=?",
-                (new_pw_hash, ADMIN_USERNAME)
-            )
-
-            # Audit log entry
-            audit.append(ADMIN_USERNAME, "user.password_reset", {"old_version": current_version, "new_version": current_version + 1}, conn)
-
-        print("✅ SUCCESS: Admin password hash updated and token version incremented.")
-
-    except sqlite3.Error as e:
-        print(f"❌ ERROR: Database transaction failed: {e}")
-        sys.exit(1)
-    except Exception as e:
-        print(f"❌ UNEXPECTED ERROR: {e}")
-        sys.exit(1)
+    print(f"Password reset for administrator {result['username']!r}.")
+    print("Existing access and extension tokens were revoked; the password reset was added to the audit log.")
+    print(f"Administrator throttle bucket cleared: {result['username_throttle_cleared']}")
+    print("If login still returns 429, use recover_login_lockout.py for the backend-seen client IP.")
+    return 0
 
 
 if __name__ == "__main__":
-    reset_admin_password()
+    raise SystemExit(main())

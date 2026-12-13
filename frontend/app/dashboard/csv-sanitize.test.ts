@@ -1,15 +1,5 @@
 import { describe, it, expect } from "vitest";
-
-/** Sanitize CSV cell to prevent formula injection: prefix dangerous starters with '​' (zero-width space). */
-function sanitizeCsvCell(value: string): string {
-  if (!value) return "";
-  const s = String(value);
-  // Neutralize cells starting with = + - @ or tab/CR by prefixing with zero-width space
-  if (/^[=+\-@\t\r]/.test(s)) {
-    return "​" + s;
-  }
-  return s;
-}
+import { sanitizeCsvCell } from "../lib/csv";
 
 describe("sanitizeCsvCell", () => {
   it("returns empty string for empty input", () => {
@@ -24,32 +14,32 @@ describe("sanitizeCsvCell", () => {
     expect(sanitizeCsvCell("123")).toBe("123");
   });
 
-  it("prefixed with zero-width space for = prefix", () => {
-    expect(sanitizeCsvCell("=SUM(A1:B1)")).toBe("​=SUM(A1:B1)");
-    expect(sanitizeCsvCell("=1+1")).toBe("​=1+1");
+  it("prefixes dangerous formula starters with an apostrophe", () => {
+    expect(sanitizeCsvCell("=SUM(A1:B1)")).toBe("'=SUM(A1:B1)");
+    expect(sanitizeCsvCell("=1+1")).toBe("'=1+1");
   });
 
-  it("prefixed with zero-width space for + prefix", () => {
-    expect(sanitizeCsvCell("+123")).toBe("​+123");
-    expect(sanitizeCsvCell("+ =test")).toBe("​+ =test");
+  it("prefixes plus starters with an apostrophe", () => {
+    expect(sanitizeCsvCell("+123")).toBe("'+123");
+    expect(sanitizeCsvCell("+ =test")).toBe("'+ =test");
   });
 
-  it("prefixed with zero-width space for - prefix", () => {
-    expect(sanitizeCsvCell("-123")).toBe("​-123");
-    expect(sanitizeCsvCell("-cmd")).toBe("​-cmd");
+  it("prefixes minus starters with an apostrophe", () => {
+    expect(sanitizeCsvCell("-123")).toBe("'-123");
+    expect(sanitizeCsvCell("-cmd")).toBe("'-cmd");
   });
 
-  it("prefixed with zero-width space for @ prefix", () => {
-    expect(sanitizeCsvCell("@SUM(A1:B1)")).toBe("​@SUM(A1:B1)");
-    expect(sanitizeCsvCell("@test")).toBe("​@test");
+  it("prefixes at-sign starters with an apostrophe", () => {
+    expect(sanitizeCsvCell("@SUM(A1:B1)")).toBe("'@SUM(A1:B1)");
+    expect(sanitizeCsvCell("@test")).toBe("'@test");
   });
 
-  it("prefixed with zero-width space for tab prefix", () => {
-    expect(sanitizeCsvCell("\tcell")).toBe("​\tcell");
+  it("prefixes tab starters with an apostrophe", () => {
+    expect(sanitizeCsvCell("\tcell")).toBe("'\tcell");
   });
 
-  it("prefixed with zero-width space for CR prefix", () => {
-    expect(sanitizeCsvCell("\rcell")).toBe("​\rcell");
+  it("prefixes carriage-return starters with an apostrophe", () => {
+    expect(sanitizeCsvCell("\rcell")).toBe("'\rcell");
   });
 
   it("does not prefix when dangerous char is not at start", () => {
@@ -61,11 +51,11 @@ describe("sanitizeCsvCell", () => {
 
   it("handles multi-line input correctly", () => {
     expect(sanitizeCsvCell("line1\nline2")).toBe("line1\nline2");
-    expect(sanitizeCsvCell("=first\nsecond")).toBe("​=first\nsecond");
+    expect(sanitizeCsvCell("=first\nsecond")).toBe("'=first\nsecond");
   });
 
-  it("zero-width space character is U+200B", () => {
+  it("the leading apostrophe character is U+0027", () => {
     const result = sanitizeCsvCell("=test");
-    expect(result.charCodeAt(0)).toBe(0x200b);
+    expect(result.charCodeAt(0)).toBe(0x27);
   });
 });

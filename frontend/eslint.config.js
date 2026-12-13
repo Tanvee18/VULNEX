@@ -1,7 +1,7 @@
 import nextConfig from "eslint-config-next";
 import reactHooks from "eslint-plugin-react-hooks";
 
-export default [
+const eslintConfig = [
   ...nextConfig,
   {
     files: ["**/*.{js,jsx,ts,tsx}"],
@@ -15,3 +15,5 @@ export default [
     },
   },
 ];
+
+export default eslintConfig;

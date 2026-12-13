@@ -36,16 +36,25 @@ def _user_token_version(username: str) -> int:
     return row["token_version"] if row else 0
 
 
-def make_token(user_id: int, role: str, username: str | None = None) -> str:
+def make_token(
+    user_id: int,
+    role: str,
+    username: str | None = None,
+    *,
+    token_use: str = "access",
+    ttl_minutes: int | None = None,
+) -> str:
     now = utcnow()
     tv = _user_token_version(username) if username else 0
     payload = {
         "sub": str(user_id),
         "role": role,
         "iat": now,
-        "exp": now + timedelta(minutes=config.TOKEN_TTL_MINUTES),
+        "exp": now + timedelta(minutes=ttl_minutes or config.TOKEN_TTL_MINUTES),
         "token_version": tv,
     }
+    if token_use != "access":
+        payload["token_use"] = token_use
     return jwt.encode(payload, config.get_secret(), algorithm="HS256")
 
 

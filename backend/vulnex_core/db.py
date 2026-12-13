@@ -1,5 +1,6 @@
 """SQLite persistence (stdlib sqlite3). Schema is plain SQL so it ports to Postgres."""
 import sqlite3
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -53,6 +54,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   username TEXT NOT NULL UNIQUE,
+  username_norm TEXT,
   pw_hash TEXT NOT NULL,
   role TEXT NOT NULL,
   created_at TEXT NOT NULL,
@@ -65,6 +67,7 @@ CREATE TABLE IF NOT EXISTS login_throttle(
   locked_until REAL NOT NULL DEFAULT 0,
   PRIMARY KEY (username, ip)
 );
+CREATE INDEX IF NOT EXISTS login_throttle_ip ON login_throttle(ip, username);
 CREATE TABLE IF NOT EXISTS kill_switch(
   id INTEGER PRIMARY KEY CHECK (id = 1),
   engaged INTEGER NOT NULL DEFAULT 0,
@@ -224,6 +227,13 @@ def init() -> None:
         user_columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
         if "token_version" not in user_columns:
             conn.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0")
+        if "username_norm" not in user_columns:
+            conn.execute("ALTER TABLE users ADD COLUMN username_norm TEXT")
+        for user_row in conn.execute("SELECT id, username, username_norm FROM users").fetchall():
+            normalized = unicodedata.normalize("NFKC", user_row["username"]).strip().casefold()
+            if user_row["username_norm"] != normalized:
+                conn.execute("UPDATE users SET username_norm=? WHERE id=?", (normalized, user_row["id"]))
+        conn.execute("CREATE INDEX IF NOT EXISTS users_username_norm ON users(username_norm)")
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(scan_jobs)")}
         if "pause_requested" not in columns:
             conn.execute("ALTER TABLE scan_jobs ADD COLUMN pause_requested INTEGER NOT NULL DEFAULT 0")

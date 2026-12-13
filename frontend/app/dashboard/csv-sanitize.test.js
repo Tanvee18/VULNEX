@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+
 /** Sanitize CSV cell to prevent formula injection: prefix dangerous starters with leading single quote (OWASP recommended). */
 function sanitizeCsvCell(value) {
   if (!value) return "";
@@ -10,19 +12,10 @@ function sanitizeCsvCell(value) {
 }
 
 function assertEqual(actual, expected, message) {
-  if (actual !== expected) {
-    console.error(`FAIL: ${message}`);
-    console.error(`  Expected: "${expected}"`);
-    console.error(`  Actual:   "${actual}"`);
-    process.exitCode = 1;
-  } else {
-    console.log(`PASS: ${message}`);
-  }
+  assert.equal(actual, expected, message);
 }
 
 function runTests() {
-  console.log("Running CSV sanitization tests...\n");
-
   // Empty/undefined/null
   assertEqual(sanitizeCsvCell(""), "", "returns empty string for empty input");
   assertEqual(sanitizeCsvCell(undefined), "", "returns empty string for undefined");
@@ -69,7 +62,6 @@ function runTests() {
   const result = sanitizeCsvCell("=test");
   assertEqual(result.charCodeAt(0), 0x27, "leading single quote is U+0027");
 
-  console.log("\nAll tests completed.");
 }
 
 runTests();

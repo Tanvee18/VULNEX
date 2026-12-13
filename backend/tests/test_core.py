@@ -106,9 +106,13 @@ def test_cvss_v4_score_endpoint(client):
 
 
 def test_extension_observation_server_redacts_sensitive_headers(client):
-    h = hdr(client)
+    access = hdr(client)
+    access_token = access["Authorization"].split(" ", 1)[1]
+    issued = client.post("/api/v2/extension/token", headers=access)
+    assert issued.status_code == 200
+    h = {"Authorization": f"Bearer {issued.json()['access_token']}"}
     port = 5005
-    lab_authz(client, h, port)
+    lab_authz(client, access, port)
     response = client.post("/api/v2/extension/observations", headers=h, json={
         "origin": "http://127.0.0.1",
         "url": "http://127.0.0.1:5005/login",
@@ -118,7 +122,7 @@ def test_extension_observation_server_redacts_sensitive_headers(client):
         "forms": [{"password": "secret"}],
     })
     assert response.status_code == 200
-    observations = client.get("/api/v2/extension/observations", headers=h).json()
+    observations = client.get("/api/v2/extension/observations", headers={"Authorization": f"Bearer {access_token}"}).json()
     stored = observations[0]["observation"]
     assert stored["method"] == "POST"
     assert "authorization" not in stored["headers"]

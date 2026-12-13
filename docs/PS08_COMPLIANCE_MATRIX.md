@@ -50,7 +50,17 @@ This matrix describes the current implementation honestly. **Implemented** means
 | “What was not tested” transparency | Implemented | Coverage summary, skipped stages, `not_tested` report section |
 | Extension observations | Implemented | `extension/`, authenticated observation endpoints | Passive, authorization-gated collection only; observations are not silently converted into findings. |
 
+## Operations, identity, and frontend structure
+
+| PS-08 requirement | Status | Evidence | Boundary |
+|---|---|---|---|
+| Administrator-managed users and roles | Implemented | `POST/GET /api/v2/auth/users`, `frontend/app/dashboard/account/page.tsx`, `backend/tests/test_auth_login.py` | Only authenticated administrators can create or list accounts; the list never returns password hashes. |
+| User password changes | Implemented | `POST /api/v2/auth/change-password`, `security.hash_password`, `token_version`, `backend/tests/test_auth_login.py` | Requires the current password, stores a scrypt hash, records an audit event, and revokes existing sessions. |
+| First administrator setup | Implemented | `POST /api/v2/auth/bootstrap`, login experience and bootstrap tests | Available only while the user table is empty; no default credentials or public sign-up. |
+| Functional application navigation | Partial | `frontend/app/dashboard/navigation.tsx`; `/dashboard/attack-surface`, `/dashboard/traffic`, `/dashboard/findings`, `/history`, `/dashboard/account` | Attack surface, traffic, findings, history, and account security use dedicated routes. Assessment creation, job controls, scanner inventory, and authorization management still share Overview. |
+| Complete PS-08 enterprise information architecture | Partial | Existing dashboard and dedicated routes listed above | Dedicated remediation, threat-intelligence, approval, and export-center routes are not implemented; the remaining Overview sections still need extraction. |
+
 ## Verification snapshot
 
-The maintained backend suite currently passes **79 tests**, and the Next.js production build passes. External dependencies remain environment-specific; use `/api/v2/tools` and `/api/v2/capabilities` on the target installation before claiming a scanner ran.
+The maintained backend suite currently passes **103 tests**, and the extension suite passes **3 tests**. The frontend lint, Vitest suite (**25 tests**), and Next.js production build pass. External dependencies remain environment-specific; use `/api/v2/tools` and `/api/v2/capabilities` on the target installation before claiming a scanner ran.
 

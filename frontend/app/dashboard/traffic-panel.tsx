@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 
 type Job = { id: number; target_url: string; state: string; pause_requested?: number; coverage_summary?: { planned_checks: number; completed_checks: number; percent: number; not_completed: string[] } };
@@ -38,6 +38,9 @@ export default function TrafficPanel({ token, jobs }: { token: string; jobs: Job
   const [method, setMethod] = useState("");
   const [status, setStatus] = useState("");
   const [query, setQuery] = useState("");
+  const [appliedMethod, setAppliedMethod] = useState("");
+  const [appliedStatus, setAppliedStatus] = useState("");
+  const [appliedQuery, setAppliedQuery] = useState("");
   const [selected, setSelected] = useState<TrafficRow | null>(null);
   const [repeaterUrl, setRepeaterUrl] = useState("");
   const [repeaterMethod, setRepeaterMethod] = useState("GET");
@@ -50,48 +53,45 @@ export default function TrafficPanel({ token, jobs }: { token: string; jobs: Job
   const [drift, setDrift] = useState<Drift | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const activeJobId = viewable.some((job) => job.id === jobId) ? jobId : viewable[0]?.id ?? null;
 
-  useEffect(() => {
-    if (!viewable.length) { setJobId(null); setRows([]); setEndpoints([]); setTechnologyHints([]); return; }
-    if (!jobId || !viewable.some((job) => job.id === jobId)) setJobId(viewable[0].id);
-  }, [viewable, jobId]);
-
-  async function refresh() {
-    if (!jobId) return;
-    setError("");
+  const refresh = useCallback(async () => {
+    if (!activeJobId) return;
     try {
       const params = new URLSearchParams();
-      if (method) params.set("method", method);
-      if (status) params.set("status", status);
-      if (query.trim()) params.set("q", query.trim());
+      if (appliedMethod) params.set("method", appliedMethod);
+      if (appliedStatus) params.set("status", appliedStatus);
+      if (appliedQuery.trim()) params.set("q", appliedQuery.trim());
       params.set("limit", "100"); params.set("offset", String(offset));
       const [trafficData, mapData, techData] = await Promise.all([
-        call<{ items: TrafficRow[]; total: number }>(token, `/jobs/${jobId}/traffic?${params.toString()}`),
-        call<{ items: Endpoint[] }>(token, `/jobs/${jobId}/sitemap`),
-        call<{ items: Technology[] }>(token, `/jobs/${jobId}/technologies`),
+        call<{ items: TrafficRow[]; total: number }>(token, `/jobs/${activeJobId}/traffic?${params.toString()}`),
+        call<{ items: Endpoint[] }>(token, `/jobs/${activeJobId}/sitemap`),
+        call<{ items: Technology[] }>(token, `/jobs/${activeJobId}/technologies`),
       ]);
       setRows(trafficData.items); setTotalRows(trafficData.total); setEndpoints(mapData.items); setTechnologyHints(techData.items);
       setSelected((old) => old ? trafficData.items.find((item) => item.id === old.id) || old : trafficData.items[0] || null);
+      setError("");
     } catch (e) { setError(e instanceof Error ? e.message : "Could not load assessment traffic."); }
-  }
-  useEffect(() => { void refresh();
-  }, [token, jobId, offset]);
-  const selectedJob = jobs.find((job) => job.id === jobId);
+  }, [activeJobId, token, appliedMethod, appliedStatus, appliedQuery, offset]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => void refresh(), 0);
+    return () => window.clearTimeout(timer);
+  }, [refresh]);
+  const selectedJob = jobs.find((job) => job.id === activeJobId);
   useEffect(() => {
     if (selectedJob?.state !== "running") return;
     const timer = window.setInterval(() => void refresh(), 2500);
     return () => window.clearInterval(timer);
-    // (Removed eslint-disable-next-line)
-  }, [jobId, selectedJob?.state]);
+  }, [refresh, selectedJob?.state]);
 
   async function sendRepeater(event: FormEvent) {
     event.preventDefault();
-    if (!jobId) return;
+    if (!activeJobId) return;
     setBusy(true); setError(""); setRepeaterResult(null);
     try {
       const headers: Record<string, string> = {};
       if (repeaterHeader.trim()) headers[repeaterHeader.trim()] = repeaterValue;
-      const result = await call<TrafficRow>(token, `/jobs/${jobId}/repeater`, {
+      const result = await call<TrafficRow>(token, `/jobs/${activeJobId}/repeater`, {
         method: "POST", body: JSON.stringify({ method: repeaterMethod, url: repeaterUrl, headers }),
       });
       setRepeaterResult(result); setSelected(result); await refresh();
@@ -100,33 +100,33 @@ export default function TrafficPanel({ token, jobs }: { token: string; jobs: Job
   }
 
   async function exportHar() {
-    if (!jobId) return;
+    if (!activeJobId) return;
     try {
-      const data = await call<unknown>(token, `/jobs/${jobId}/traffic/har`);
+      const data = await call<unknown>(token, `/jobs/${activeJobId}/traffic/har`);
       const link = document.createElement("a");
       link.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
-      link.download = `vulnex-assessment-${jobId}.har`; link.click(); window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      link.download = `vulnex-assessment-${activeJobId}.har`; link.click(); window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
     } catch (e) { setError(e instanceof Error ? e.message : "Could not export HAR."); }
   }
   async function copyCurl() {
-    if (!jobId || !selected) return;
+    if (!activeJobId || !selected) return;
     try {
-      const result = await call<{ curl: string }>(token, `/jobs/${jobId}/traffic/${selected.id}/curl`);
+      const result = await call<{ curl: string }>(token, `/jobs/${activeJobId}/traffic/${selected.id}/curl`);
       setCurlText(result.curl);
       await navigator.clipboard?.writeText(result.curl);
     } catch (e) { setError(e instanceof Error ? e.message : "Could not create curl command."); }
   }
   async function compareTraffic() {
-    if (!jobId || !selected || !compareId) return;
+    if (!activeJobId || !selected || !compareId) return;
     try {
       const result = await call<{ diff: string }>(token,
-        `/jobs/${jobId}/traffic/diff?first_id=${selected.id}&second_id=${compareId}`);
+        `/jobs/${activeJobId}/traffic/diff?first_id=${selected.id}&second_id=${compareId}`);
       setDiffText(result.diff || "The redacted response excerpts are identical.");
     } catch (e) { setError(e instanceof Error ? e.message : "Could not compare responses."); }
   }
   async function loadDrift() {
-    if (!jobId) return;
-    try { setDrift(await call<Drift>(token, "/jobs/" + jobId + "/drift")); }
+    if (!activeJobId) return;
+    try { setDrift(await call<Drift>(token, "/jobs/" + activeJobId + "/drift")); }
     catch (e) { setError(e instanceof Error ? e.message : "Could not compare assessment history."); }
   }
   async function togglePause() {
@@ -154,9 +154,9 @@ export default function TrafficPanel({ token, jobs }: { token: string; jobs: Job
       <div><p className="text-xs font-semibold uppercase tracking-[.2em] text-cyan-300">Assessment traffic</p>
         <h2 className="mt-1 text-xl font-bold">Site map & request workbench</h2>
         <p className="mt-1 text-sm text-slate-400">Captured VULNEX HTTP traffic, redacted response excerpts, and scope-checked safe Repeater.</p></div>
-      <div className="flex gap-2"><button className={buttonClass} onClick={() => void refresh()} disabled={!jobId}>Refresh</button>
-        <button className={buttonClass} onClick={() => void loadDrift()} disabled={!jobId}>Compare history</button>
-        <button className={buttonClass} onClick={() => void exportHar()} disabled={!jobId}>Export HAR</button></div>
+      <div className="flex gap-2"><button className={buttonClass} onClick={() => void refresh()} disabled={!activeJobId}>Refresh</button>
+        <button className={buttonClass} onClick={() => void loadDrift()} disabled={!activeJobId}>Compare history</button>
+        <button className={buttonClass} onClick={() => void exportHar()} disabled={!activeJobId}>Export HAR</button></div>
     </div>
     {drift && <div className="mt-4 rounded-lg border border-slate-800 bg-[#0b1424] p-4 text-xs">
       <h3 className="font-semibold">Assessment drift {drift.previous_job_id ? "vs #" + drift.previous_job_id : ""}</h3>
@@ -175,7 +175,7 @@ export default function TrafficPanel({ token, jobs }: { token: string; jobs: Job
     <div className="mt-5 grid gap-5 xl:grid-cols-[.8fr_1.2fr]">
       <div className="space-y-4">
         <label className="block text-xs text-slate-400">Assessment
-          <select className={`${inputClass} mt-1`} value={jobId ?? ""} onChange={(event) => { setJobId(Number(event.target.value)); setSelected(null); setOffset(0); setDrift(null); }}>
+          <select className={`${inputClass} mt-1`} value={activeJobId ?? ""} onChange={(event) => { setJobId(Number(event.target.value)); setSelected(null); setOffset(0); setDrift(null); }}>
             {viewable.map((job) => <option key={job.id} value={job.id}>#{job.id} · {job.state} · {job.target_url}</option>)}
           </select>
         </label>
@@ -221,7 +221,7 @@ export default function TrafficPanel({ token, jobs }: { token: string; jobs: Job
           <input className={inputClass} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter URL, response text, or content type" />
           <select className={inputClass} value={method} onChange={(event) => setMethod(event.target.value)}><option value="">All methods</option><option>GET</option><option>HEAD</option><option>OPTIONS</option></select>
           <input className={inputClass} value={status} onChange={(event) => setStatus(event.target.value)} placeholder="Status code" inputMode="numeric" />
-          <button className={buttonClass} onClick={() => { setOffset(0); setTimeout(() => void refresh(), 0); }}>Filter</button>
+          <button className={buttonClass} onClick={() => { setAppliedMethod(method); setAppliedStatus(status); setAppliedQuery(query); setOffset(0); }}>Filter</button>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400"><div className="flex gap-2"><span>{totalRows ? offset + 1 : 0}–{Math.min(offset + rows.length, totalRows)} of {totalRows}</span>{Object.entries(statusCounts).map(([key, count]) => <span key={key} className="rounded bg-slate-800 px-2 py-1">{key}: {count}</span>)}</div><div className="flex gap-2"><button className={buttonClass} disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 100))}>Previous</button><button className={buttonClass} disabled={offset + rows.length >= totalRows} onClick={() => setOffset(offset + 100)}>Next</button></div></div>
         <div className="grid gap-3 lg:grid-cols-[.8fr_1.2fr]">

@@ -4,8 +4,15 @@
   "version": "0.2.0",
   "description": "Passive, authorization-aware browser observations for VULNEX.",
   "permissions": ["storage", "tabs", "webRequest", "alarms"],
-  "host_permissions": ["<all_urls>"],
+  "host_permissions": ["http://*/*", "https://*/*"],
   "background": {"service_worker": "background.js", "type": "module"},
   "action": {"default_popup": "popup.html"},
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
   "content_security_policy": {"extension_pages": "script-src 'self'; object-src 'self'"}
 }
