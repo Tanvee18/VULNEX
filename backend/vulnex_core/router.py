@@ -1,6 +1,7 @@
 """Mountable API (prefix /api/v2). Existing /api/* routes are untouched."""
 from datetime import datetime, timezone
 import json
+import secrets
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -12,9 +13,11 @@ from .checks import CHECKS
 from .tool_adapters import tool_inventory
 
 router = APIRouter(prefix="/api/v2", tags=["vulnex-core"])
+_DUMMY_PASSWORD_HASH = security.hash_password("vulnex-no-account-" + secrets.token_urlsafe(32))
 ADMIN = Depends(auth.require_roles("admin"))
 OPERATOR = Depends(auth.require_roles("admin", "user", "collector"))
 ANY_USER = Depends(auth.current_user)
+EXTENSION_USER = Depends(auth.current_extension_user)
 
 
 # ---------- models ----------
@@ -38,6 +41,11 @@ class Credentials(BaseModel):
 
 class NewUser(Credentials):
     role: str = "user"
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=12, max_length=256)
 
 
 class AuthzCreate(BaseModel):
@@ -109,24 +117,30 @@ def _guard(fn, *a, **kw):
 @router.post("/auth/bootstrap")
 def bootstrap(body: Credentials):
     """Creates the first admin. Only works while the users table is empty."""
+    username = auth.normalize_username(body.username)
+    if not 3 <= len(username) <= 64:
+        raise HTTPException(422, "Username must contain 3 to 64 characters after normalization")
     with db.tx() as c:
         if c.execute("SELECT COUNT(*) n FROM users").fetchone()["n"] > 0:
             raise HTTPException(409, "Already bootstrapped")
-        c.execute("INSERT INTO users(username,pw_hash,role,created_at) VALUES (?,?,?,datetime('now'))",
-                  (body.username, security.hash_password(body.password), "admin"))
-        audit.append(body.username, "user.bootstrap_admin", {}, c)
+        c.execute("INSERT INTO users(username,username_norm,pw_hash,role,created_at) VALUES (?,?,?,?,datetime('now'))",
+                  (username, username, security.hash_password(body.password), "admin"))
+        audit.append(username, "user.bootstrap_admin", {}, c)
     return {"ok": True}
 
 
 @router.post("/auth/login")
 def login(body: Credentials, request: Request):
-    client_ip = request.client.host if request.client else "unknown"
-    auth.check_login_allowed(body.username, client_ip)
+    username = auth.normalize_username(body.username)
+    client_ip = auth.normalize_client_ip(request.client.host if request.client else None)
+    auth.check_login_allowed(username, client_ip)
     with db.read() as c:
-        row = c.execute("SELECT * FROM users WHERE username=?", (body.username,)).fetchone()
-    ok = bool(row) and security.verify_password(body.password, row["pw_hash"])
-    auth.record_login(body.username, ok, client_ip)
-    audit.append(body.username, "auth.login" if ok else "auth.login_failed", {})
+        rows = c.execute("SELECT * FROM users WHERE username_norm=? LIMIT 2", (username,)).fetchall()
+    row = rows[0] if len(rows) == 1 else None
+    password_ok = security.verify_password(body.password, row["pw_hash"] if row else _DUMMY_PASSWORD_HASH)
+    ok = bool(row) and password_ok
+    auth.record_login(username, ok, client_ip)
+    audit.append(username, "auth.login" if ok else "auth.login_failed", {})
     if not ok:
         raise HTTPException(401, "Invalid credentials")
     return {"access_token": security.make_token(row["id"], row["role"], row["username"]), "token_type": "bearer", "role": row["role"]}
@@ -145,17 +159,49 @@ def logout(user: dict = ANY_USER):
     return {"revoked": True}
 
 
+@router.post("/auth/change-password")
+def change_password(body: PasswordChange, user: dict = ANY_USER):
+    if _is_common_password(body.new_password):
+        raise HTTPException(400, "Password is on the common-password denylist")
+    if body.current_password == body.new_password:
+        raise HTTPException(400, "Choose a new password different from the current password")
+
+    with db.tx() as c:
+        row = c.execute("SELECT id, username, pw_hash FROM users WHERE id=?", (user["id"],)).fetchone()
+        if not row or not security.verify_password(body.current_password, row["pw_hash"]):
+            raise HTTPException(400, "Current password is incorrect")
+        c.execute("UPDATE users SET pw_hash=?, token_version=token_version+1 WHERE id=?",
+                  (security.hash_password(body.new_password), row["id"]))
+        c.execute("DELETE FROM login_throttle WHERE username=? AND ip='*'", (auth.normalize_username(row["username"]),))
+        audit.append(row["username"], "user.password_changed", {}, c)
+    return {"ok": True, "session_revoked": True}
+
+
+@router.get("/auth/users")
+def list_users(admin: dict = ADMIN):
+    with db.read() as c:
+        rows = c.execute("SELECT id, username, role, created_at FROM users ORDER BY id").fetchall()
+    return [dict(row) for row in rows]
+
+
 @router.post("/auth/users")
 def create_user(body: NewUser, admin: dict = ADMIN):
     if body.role not in auth.ROLES:
         raise HTTPException(400, f"role must be one of {auth.ROLES}")
     if _is_common_password(body.password):
         raise HTTPException(400, "Password is on the common-password denylist")
+    username = auth.normalize_username(body.username)
+    if not 3 <= len(username) <= 64:
+        raise HTTPException(422, "Username must contain 3 to 64 characters after normalization")
     try:
         with db.tx() as c:
-            c.execute("INSERT INTO users(username,pw_hash,role,created_at) VALUES (?,?,?,datetime('now'))",
-                      (body.username, security.hash_password(body.password), body.role))
-            audit.append(admin["username"], "user.create", {"username": body.username, "role": body.role}, c)
+            if c.execute("SELECT 1 FROM users WHERE username_norm=? LIMIT 1", (username,)).fetchone():
+                raise HTTPException(409, "Username already exists")
+            c.execute("INSERT INTO users(username,username_norm,pw_hash,role,created_at) VALUES (?,?,?,?,datetime('now'))",
+                      (username, username, security.hash_password(body.password), body.role))
+            audit.append(admin["username"], "user.create", {"username": username, "role": body.role}, c)
+    except HTTPException:
+        raise
     except Exception:
         raise HTTPException(409, "Username already exists")
     return {"ok": True}
@@ -262,9 +308,14 @@ def score_cvss_v4(body: CvssV4Body, user: dict = ANY_USER):
 
 
 @router.get("/extension/authorization")
-def extension_authorization(origin: str, user: dict = OPERATOR):
+def extension_authorization(origin: str, user: dict = EXTENSION_USER):
     parsed = urlsplit(origin)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.path not in ("", "/"):
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password
+            or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
+        raise HTTPException(400, "invalid origin")
+    try:
+        parsed.port
+    except ValueError:
         raise HTTPException(400, "invalid origin")
     with db.read() as conn:
         rows = conn.execute("SELECT id FROM authorizations WHERE requested_by=? AND status='verified'", (user["id"],)).fetchall()
@@ -275,8 +326,19 @@ def extension_authorization(origin: str, user: dict = OPERATOR):
     return {"authorized": False, "reason": "not authorized - nothing is sent"}
 
 
+@router.post("/extension/token")
+def issue_extension_token(user: dict = OPERATOR):
+    """Issue a short-lived token limited to passive extension routes."""
+    ttl_minutes = min(max(config.TOKEN_TTL_MINUTES, 1), 60)
+    token = security.make_token(
+        user["id"], user["role"], user["username"], token_use="extension", ttl_minutes=ttl_minutes
+    )
+    expires_at = int(datetime.now(timezone.utc).timestamp()) + ttl_minutes * 60
+    return {"access_token": token, "token_type": "bearer", "expires_at": expires_at}
+
+
 @router.post("/extension/observations")
-def extension_observation(body: ExtensionObservation, user: dict = OPERATOR):
+def extension_observation(body: ExtensionObservation, user: dict = EXTENSION_USER):
     status = extension_authorization(body.origin, user)
     if not status.get("authorized"):
         raise HTTPException(403, "origin is not covered by an active verified authorization")
@@ -289,9 +351,22 @@ def extension_observation(body: ExtensionObservation, user: dict = OPERATOR):
         for name, value in body.headers.items()
         if str(name).lower() in _EXTENSION_SAFE_HEADERS
     }
+    supplied_url = urlsplit(body.url or body.origin)
+    origin_url = urlsplit(body.origin)
+    try:
+        same_origin = (
+            supplied_url.scheme == origin_url.scheme
+            and supplied_url.hostname == origin_url.hostname
+            and supplied_url.port == origin_url.port
+            and not supplied_url.username
+            and not supplied_url.password
+        )
+    except ValueError:
+        same_origin = False
+    safe_url = f"{origin_url.scheme}://{origin_url.netloc}{supplied_url.path if same_origin else '/'}"[:2048]
     safe_observation = {
         "origin": body.origin,
-        "url": body.url or body.origin,
+        "url": safe_url,
         "method": body.method.upper()[:10] if body.method else "GET",
         "status_code": body.status_code if body.status_code is not None and 100 <= body.status_code <= 599 else None,
         "headers": safe_headers,
@@ -461,7 +536,18 @@ def job_findings(job_id: int, user: dict = ANY_USER):
             item = dict(row)
             item["priority"] = findings.priority_details(row, lab_mode=bool(rec.lab_mode) if rec else False)
             item["contextual_risk"] = findings.contextual_risk_details(row, lab_mode=bool(rec.lab_mode) if rec else False)
-            item["analysis"] = analyst.analyze(item)
+            item["evidence_ids"] = [r["evidence_id"] for r in c.execute(
+                "SELECT evidence_id FROM finding_evidence WHERE finding_id=? ORDER BY attached_at", (row["id"],)
+            ).fetchall()]
+            if not item["evidence_ids"]:
+                item["evidence_ids"] = [row["evidence_id"]]
+            evidence_rows = c.execute(
+                "SELECT id, body_excerpt AS excerpt FROM evidence WHERE id IN "
+                "(SELECT evidence_id FROM finding_evidence WHERE finding_id=? UNION "
+                "SELECT evidence_id FROM findings WHERE id=?) ORDER BY id LIMIT 3",
+                (row["id"], row["id"]),
+            ).fetchall()
+            item["analysis"] = analyst.analyze(item, [dict(evidence) for evidence in evidence_rows])
             if row["cvss_v4_vector"]:
                 try:
                     item["cvss_v4"] = cvss.evaluate_v4(row["cvss_v4_vector"])
@@ -469,11 +555,6 @@ def job_findings(job_id: int, user: dict = ANY_USER):
                     item["cvss_v4"] = {"status": "invalid_vector", "vector": row["cvss_v4_vector"]}
             else:
                 item["cvss_v4"] = {"status": "not_assigned"}
-            item["evidence_ids"] = [r["evidence_id"] for r in c.execute(
-                "SELECT evidence_id FROM finding_evidence WHERE finding_id=? ORDER BY attached_at", (row["id"],)
-            ).fetchall()]
-            if not item["evidence_ids"]:
-                item["evidence_ids"] = [row["evidence_id"]]
             output.append(item)
     return output
 
@@ -532,7 +613,7 @@ def job_report_markdown(job_id: int, user: dict = ANY_USER):
                   f"- Confidence: **{finding['confidence']}**",
                   f"- {cvss_line}",
                   f"- Contextual triage: **{finding.get('contextual_risk', {}).get('score', '—')}/100** (not CVSS)", "", finding["description"], "",
-                  f"**Analysis source:** {analysis.get('source', 'not available')}",
+                  f"**Analysis source: {analysis.get('source', 'not available')}**",
                   f"**Why it matters:** {analysis.get('why_it_matters', 'Review the finding evidence.')}",
                   f"**Priority rationale:** {analysis.get('priority_rationale', 'Use the severity, confidence, and contextual score.')}",
                   f"**Remediation:** {finding['remediation']}", ""]

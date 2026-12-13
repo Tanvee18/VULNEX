@@ -33,3 +33,7 @@
 - **No existing modules disturbed**: Branch `feature/vulnex-expansion`; one commit; existing router, authorization, and audit chain flow untouched
 - **Build verified**: `npx next build` succeeds with no errors
 - **Tests verified**: `python -m pytest -q` returns 32 passed
+
+## Release-readiness addendum (2026-12-13)
+
+The table above is a historical 2026-12-08 snapshot and is superseded by current verification: backend suite **98 passed** (2 third-party deprecation warnings), frontend lint passed with no warnings, Vitest **15 passed**, production build passed, and `npm audit` reports **0 vulnerabilities** after compatible non-forced updates. Login expiry handling, canonical throttle buckets, Retry-After, audited local administrator recovery, and database migration coverage were added. Runtime smoke used an isolated temporary SQLite database; the project database was not opened. See `docs/FINAL_PROJECT_REPORT.md` for exact current checks and outstanding release limits.
