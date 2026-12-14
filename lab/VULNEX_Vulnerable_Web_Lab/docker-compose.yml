@@ -1,5 +1,8 @@
 services:
-  vulnerable-web-lab:
+  vulnex-vulnerable-lab:
     build: .
     ports:
       - "127.0.0.1:5005:5005"
+    environment:
+      VULNEX_LAB_CONTAINER: "1"
+      VULNEX_LAB_PORT: "5005"

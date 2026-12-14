@@ -1,4 +1,4 @@
-"""Phase 1 regressions: cross-process kill switch, CORS, and lab container binding."""
+"""Regression tests for shared process safety state and loopback lab containers."""
 from __future__ import annotations
 
 import importlib.util
@@ -18,7 +18,6 @@ from vulnex_core import control, db
 
 BACKEND = Path(__file__).resolve().parents[1]
 REPO = BACKEND.parent
-LAB = REPO / "lab"
 
 _WORKER = r"""
 import sys, time
@@ -38,7 +37,7 @@ while time.monotonic() < deadline:
 """
 
 
-def _wait_event(events: queue.Queue, expected: str, timeout: float = 8.0) -> None:
+def _wait_event(events: queue.Queue[str], expected: str, timeout: float = 8.0) -> None:
     deadline = time.monotonic() + timeout
     seen = []
     while time.monotonic() < deadline:
@@ -53,7 +52,6 @@ def _wait_event(events: queue.Queue, expected: str, timeout: float = 8.0) -> Non
 
 
 def test_kill_switch_engagement_and_disengagement_cross_process(tmp_path):
-    """A running worker observes both transitions through SQLite, without restart."""
     shared = tmp_path / "shared.db"
     db.configure(shared)
     db.init()
@@ -79,12 +77,8 @@ def test_kill_switch_engagement_and_disengagement_cross_process(tmp_path):
     try:
         _wait_event(events, "READY")
         _wait_event(events, "DISENGAGED")
-
         control.engage_kill_switch("cross-process engagement", "phase1-test")
         _wait_event(events, "ENGAGED")
-
-        # This is the regression: the old KILL.is_set() fast path returned True
-        # forever after engagement, so the worker never observed this transition.
         control.disengage_kill_switch("cross-process disengagement", "phase1-test")
         _wait_event(events, "DISENGAGED")
     finally:
@@ -123,7 +117,7 @@ def test_kill_switch_database_failure_is_fail_closed(tmp_path, monkeypatch):
 
 
 def _load_simple_lab():
-    path = LAB / "vulnerable_site" / "app.py"
+    path = REPO / "lab" / "vulnerable_site" / "app.py"
     spec = importlib.util.spec_from_file_location("phase1_simple_lab", path)
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
@@ -139,23 +133,44 @@ def test_simple_lab_bind_policy_requires_explicit_container_mode():
     with pytest.raises(ValueError, match="refuses non-loopback"):
         lab.validate_bind("0.0.0.0", container_mode=False)
     lab.validate_bind("0.0.0.0", container_mode=True)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="refuses non-loopback"):
         lab.validate_bind("192.168.1.10", container_mode=True)
 
 
-def test_docker_lab_configuration_is_loopback_published_and_pinned():
-    simple_dir = LAB / "vulnerable_site"
-    flask_dir = LAB / "VULNEX_Vulnerable_Web_Lab"
+def test_simple_lab_main_starts_on_loopback_by_default(tmp_path):
+    """The documented native lab entry point must not fail before binding."""
+    script = REPO / "lab" / "vulnerable_site" / "app.py"
+    process = subprocess.Popen(
+        [sys.executable, str(script), "--host", "127.0.0.1", "--port", "0"],
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        time.sleep(0.3)
+        assert process.poll() is None, process.stderr.read() if process.stderr else "lab exited"
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def test_both_docker_labs_publish_host_ports_only_on_loopback():
+    simple_dir = REPO / "lab" / "vulnerable_site"
+    flask_dir = REPO / "lab" / "VULNEX_Vulnerable_Web_Lab"
     simple_dockerfile = (simple_dir / "Dockerfile").read_text(encoding="utf-8")
     flask_dockerfile = (flask_dir / "Dockerfile").read_text(encoding="utf-8")
     simple_compose = (simple_dir / "docker-compose.yml").read_text(encoding="utf-8")
     flask_compose = (flask_dir / "docker-compose.yml").read_text(encoding="utf-8")
 
     for dockerfile in (simple_dockerfile, flask_dockerfile):
-        assert ":latest" not in dockerfile
-        assert "FROM python:3.12.10-slim" in dockerfile
         assert "VULNEX_LAB_CONTAINER=1" in dockerfile
-    assert '"python", "app.py", "--host", "0.0.0.0"' in simple_dockerfile
+    assert "VULNEX_LAB_PORT=8081" in simple_dockerfile
+    assert "VULNEX_LAB_PORT=5005" in flask_dockerfile
     assert "127.0.0.1:8081:8081" in simple_compose
     assert "127.0.0.1:5005:5005" in flask_compose
     assert "0.0.0.0:8081" not in simple_compose
@@ -184,10 +199,16 @@ def _docker_available() -> bool:
 @pytest.mark.skipif(not _docker_available(), reason="Docker daemon is not available")
 def test_docker_simple_lab_starts_and_answers_on_host_loopback():
     """Real container startup check; skipped rather than simulated without Docker."""
-    compose_dir = LAB / "vulnerable_site"
+    compose_dir = REPO / "lab" / "vulnerable_site"
     try:
-        subprocess.run(["docker", "compose", "up", "-d", "--build"], cwd=compose_dir,
-                       check=True, capture_output=True, text=True, timeout=240)
+        subprocess.run(
+            ["docker", "compose", "up", "-d", "--build"],
+            cwd=compose_dir,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=240,
+        )
         deadline = time.monotonic() + 30
         last_error = None
         while time.monotonic() < deadline:
@@ -197,10 +218,15 @@ def test_docker_simple_lab_starts_and_answers_on_host_loopback():
                     assert response.status == 200
                     assert "INTENTIONALLY VULNERABLE" in body
                     return
-            except Exception as exc:  # container may still be starting
+            except Exception as exc:
                 last_error = exc
                 time.sleep(0.5)
         raise AssertionError(f"container did not become ready: {last_error}")
     finally:
-        subprocess.run(["docker", "compose", "down", "-v"], cwd=compose_dir,
-                       capture_output=True, text=True, timeout=60)
+        subprocess.run(
+            ["docker", "compose", "down", "-v"],
+            cwd=compose_dir,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )

@@ -33,10 +33,16 @@ def _is_common_password(pw: str) -> bool:
 
 class Credentials(BaseModel):
     username: str = Field(min_length=3, max_length=64)
+    # Keep legacy accounts usable: minimum-length policy belongs on password
+    # creation and change, not on verification of an existing credential.
+    password: str = Field(min_length=1, max_length=256)
+
+
+class StrongCredentials(Credentials):
     password: str = Field(min_length=12, max_length=256)
 
 
-class NewUser(Credentials):
+class NewUser(StrongCredentials):
     role: str = "user"
 
 
@@ -107,7 +113,7 @@ def _guard(fn, *a, **kw):
 
 # ---------- auth ----------
 @router.post("/auth/bootstrap")
-def bootstrap(body: Credentials):
+def bootstrap(body: StrongCredentials):
     """Creates the first admin. Only works while the users table is empty."""
     with db.tx() as c:
         if c.execute("SELECT COUNT(*) n FROM users").fetchone()["n"] > 0:

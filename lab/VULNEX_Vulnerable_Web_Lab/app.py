@@ -5,8 +5,8 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 DB_PATH = BASE / "lab.db"
 app = Flask(__name__)
-# Demo user records below are intentionally synthetic training data. The Flask
-# signing key is not: configure it or generate an ephemeral process-local key.
+# Synthetic training app only; do not use a predictable Flask signing key.
+# A process-local key invalidates lab sessions when the server restarts.
 app.secret_key = os.environ.get("VULNEX_LAB_SECRET_KEY") or secrets.token_hex(32)
 
 def db():
@@ -145,8 +145,9 @@ def health():
 
 if __name__ == "__main__":
     init_db()
-    # Local execution is loopback-only. Container mode is an explicit opt-in;
-    # Docker publishing must remain bound to host 127.0.0.1.
+    # Native runs stay on loopback. Docker opts into an internal wildcard bind;
+    # the compose file publishes that port only on host loopback.
     container_mode = os.environ.get("VULNEX_LAB_CONTAINER") == "1"
     host = "0.0.0.0" if container_mode else "127.0.0.1"
-    app.run(host=host, port=int(os.environ.get("VULNEX_LAB_PORT", "5005")), debug=False)
+    port = int(os.environ.get("VULNEX_LAB_PORT", "5005"))
+    app.run(host=host, port=port, debug=False)

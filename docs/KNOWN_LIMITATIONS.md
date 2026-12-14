@@ -1,5 +1,18 @@
 # Known Limitations
 
+## Analyst model
+
+- Deterministic `local_rules` analysis is the default. Optional Ollama analysis requires a separately installed local Ollama server and configured model; it was not runtime-tested here.
+- The Ollama endpoint is restricted to loopback. Requests include bounded, redacted evidence excerpts and the model output is schema-validated; invalid responses use the deterministic fallback. Model explanations do not establish findings and should be reviewed by an analyst.
+
+## 2026-12-14 verification update
+
+- Backend tests pass (109); frontend lint, 25 Vitest tests, and production build pass; extension policy tests pass (3). The backend and extension suites each emit two dependency deprecation warnings.
+- A real browser session verified first-admin setup, sign-in, dashboard API connectivity, sign-out, and sign-in again using a temporary isolated database. The existing user database was not opened.
+- A live browser-started assessment and result review were not verified in this session. The backend end-to-end lab assessment test passes, but that does not demonstrate runtime completion for every local setup or scanner.
+- The product remains PS-08 partial. Dedicated remediation, threat-intelligence, and full approvals/operations workspaces are incomplete; external scanner execution remains optional or gated. Browser extension Chrome/Edge behavior and live Ollama behavior are not runtime-verified.
+- The browser view was captured during inspection, but no screenshot file was exported.
+
 ## Item 18: CSP/Security Headers
 - **Status**: Implemented in `frontend/next.config.js`
 - Headers added: CSP, X-Content-Type-Options, Referrer-Policy, X-Frame-Options, Permissions-Policy
@@ -18,8 +31,8 @@
 
 ## Item 8: Token Revocation Depends on Logout
 - Token revocation relies on the `/api/v2/auth/logout` endpoint incrementing `token_version`.
-- If the process restarts, in-memory state is lost and the token version resets.
-- Revoked tokens may briefly remain valid if the TTL hasn't expired.
+- `token_version` is stored in SQLite and survives a process restart.
+- Logout revokes access and extension-only tokens issued to the account; without logout, tokens remain valid until expiry or account disablement.
 
 ## Item 17: CSV Formula Injection
 - **Status**: Implemented in `frontend/app/lib/csv.ts` (shared module) with `sanitizeCsvCell()` function
@@ -93,8 +106,15 @@
 
 ## Item 4: Login Throttling Persistence
 - Login failures are persisted to SQLite `login_throttle` table.
-- Per-username and per-IP tracking with in-memory cache fallback.
-- 429 response after threshold is reached.
+- Per-normalized-username and per-client-IP buckets are stored in SQLite; the IP is taken from the ASGI connection, not an arbitrary forwarded header.
+- A lockout does not extend while requests are blocked; the first failure after expiry starts a fresh counter. 429 responses include `Retry-After`.
+- The local recovery tool clears only the named administrator bucket and supplied IP bucket and records the action in the audit chain.
+
+## Browser companion
+
+- Extension-only bearer tokens are backend-issued and limited to passive extension routes. They expire within 60 minutes; an authenticated VULNEX session must issue a fresh token.
+- The extension validates content-script sender metadata, restricts its backend URL to loopback, caps offline observations, strips query strings server-side, and does not collect form values or cookies.
+- Chrome/Edge end-to-end behavior is not yet runtime-verified. Tests cover the background origin guard and backend token/observation policy.
 
 ## Item 3: Kill Switch
 - Global `threading.Event()` in `control.py`.

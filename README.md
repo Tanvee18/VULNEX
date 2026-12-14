@@ -19,7 +19,7 @@ After authorization proof and job approval, the API queues a job. A separate loc
 
 Findings keep multiple evidence references when identical reports are deduplicated. Evidence redacts credentials, Set-Cookie values, and sensitive query parameters. Findings include an explainable prototype priority score with visible defaults; it is separate from CVSS. Assessment responses and JSON reports include check coverage, skipped checks, stages, and assets. Coverage excludes checks marked not applicable and reports skipped or failed work as incomplete.
 
-Each finding also includes a deterministic, offline analyst explanation (`analysis.source=local_rules`) covering impact, confidence, remediation, and prioritization. No remote AI service is contacted unless a future provider integration is explicitly configured.
+Each finding includes an analyst explanation. Deterministic offline rules are the default (`analysis.source=local_rules`). An optional Ollama provider can be enabled with `VULNEX_ENABLE_OLLAMA=true`, `VULNEX_OLLAMA_MODEL`, and `VULNEX_OLLAMA_ENDPOINT`; the endpoint is restricted to loopback, evidence is redacted, and provider/schema failures fall back to local rules. Ollama explains existing findings and cannot run tools or create findings.
 
 The dashboard's **Scanner status** is an availability/integration inventory, not proof that a tool ran for a particular assessment. Execution proof is the assessment's pipeline stages, traffic log, assets, and evidence. A tool or stage shown as unavailable or gated is reported as not tested and is excluded from completed coverage.
 
@@ -27,32 +27,63 @@ The current version does **not** implement destructive or authenticated SQL inje
 
 ## Windows local setup
 
-Use three PowerShell terminals. From the repository root, start the backend API:
+The one-command Windows launcher starts the API, SQLite worker, and dashboard in the background and writes service logs under `.vulnex-runtime\logs`:
 
 ```powershell
-cd backend
-py -m venv .venv
+Set-Location F:\VULNEX
+.\scripts\start_vulnex.ps1
+```
+
+The launcher refuses to start if ports 8100 or 3000 are already occupied; it never stops an existing listener. It starts the worker against the same configured SQLite database as the API, so previously queued authorized jobs will begin processing. The optional local Flask training lab can be started on loopback port 5005 with `.\scripts\start_vulnex.ps1 -StartLab` after its lab virtual environment and dependencies are installed. Prepare them from the repository root:
+
+```powershell
+Set-Location F:\VULNEX\lab\VULNEX_Vulnerable_Web_Lab
+py -3 -m venv .venv
 & .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+Set-Location F:\VULNEX
+.\scripts\start_vulnex.ps1 -StartLab
+```
+
+Stop only the processes recorded by this launcher with `.\scripts\stop_vulnex.ps1`; the stop script verifies each process path and start time before stopping it.
+
+For troubleshooting, use three PowerShell terminals and keep all three open while assessing. The API and dashboard can show **API connected** even when the queue worker is not running; a job will remain `queued` until the worker is started. Reuse `backend\.venv`; do not recreate it if it already exists. The ASGI application is `backend/main.py` and exports `app`, so the correct backend import is `main:app` from the `backend` directory. The backend binds to loopback port 8100 and initializes the configured SQLite database during import. A startup/import/database error is surfaced by Uvicorn; it is not suppressed.
+
+Start the backend API:
+
+```powershell
+Set-Location F:\VULNEX\backend
 & .\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8100
 ```
 
 Start the queue worker in a second terminal. It runs approved jobs from the local SQLite queue:
 
 ```powershell
-cd backend
+Set-Location F:\VULNEX\backend
 & .\.venv\Scripts\python.exe worker.py
 ```
 
 Start the Next.js dashboard in a third terminal:
 
 ```powershell
-cd frontend
-npm.cmd ci
+Set-Location F:\VULNEX\frontend
 $env:NEXT_PUBLIC_API_URL = "http://127.0.0.1:8100"
 npm.cmd run dev
 ```
 
-Open http://localhost:3000/dashboard. Create the first administrator account in the sign-in screen with a password of at least 10 characters. For public domains, publish the DNS TXT ownership proof shown in the dashboard before starting the assessment. For local lab targets, an administrator can enable lab attestation; the backend limits this to local/private targets. The dashboard shows active assessments and extension delivery health; completed, failed, and cancelled jobs are available at `/history`.
+Open http://localhost:3000/dashboard. Create the first administrator account in the sign-in screen with a password of at least 12 characters. The frontend's default API origin is already `http://127.0.0.1:8100`; set `NEXT_PUBLIC_API_URL` only when intentionally using another backend. The backend CORS allowlist defaults to `http://localhost:3000` and `http://127.0.0.1:3000`, with credentials disabled; override it with `VULNEX_FRONTEND_ORIGINS` only when your frontend uses another exact origin. For public domains, publish the DNS TXT ownership proof shown in the dashboard before starting an assessment. For local lab targets, an administrator can enable lab attestation, which the backend limits to local/private targets. Completed, failed, and cancelled jobs are available at `/history`.
+
+The authenticated workspace also has dedicated `/dashboard/attack-surface`, `/dashboard/traffic`, `/dashboard/findings`, and `/dashboard/account` routes. Administrators add users from **Account security**; there is no public registration. Passwords are stored as scrypt hashes. Users can change their own password there after verifying the current password; the change revokes their sessions and they must sign in again.
+
+Check backend health at http://127.0.0.1:8100/health and API documentation at http://127.0.0.1:8100/docs. The worker should print `VULNEX worker started; polling the local SQLite queue`. If the dashboard shows `Queued`, check that this worker terminal is still running. The dashboard polls active job status every 2.5 seconds. To shut down each local service, focus its PowerShell terminal and press `Ctrl+C`; this stops only the foreground process started in that terminal. The worker is a separate process and must also be stopped with `Ctrl+C`.
+
+### Viewing assessment results and troubleshooting a queued job
+
+- The dashboard's **Assessment activity** section shows active jobs, stage results, request counts, and coverage. It refreshes while a job is queued or running.
+- **Assessment history** keeps completed, failed, and cancelled jobs. For a completed job, choose **View findings** to open that assessment's findings and analysis, or download its JSON or Markdown report from the same card.
+- The **Findings & risk** page shows results for the latest completed assessment unless opened from a history card, in which case it shows that specific assessment.
+- If a job remains `Queued` and shows `0 requests / probes`, the worker is not processing the same queue. Start it in a separate terminal using the worker command above, from this checkout's `backend` directory, and leave it open. Do not start duplicate API or Next.js servers when ports 8100 or 3000 are already occupied; use the existing service or stop it from the terminal that started it before restarting.
+- If the frontend reports the API unavailable, check http://127.0.0.1:8100/health. In PowerShell, `Get-NetTCPConnection -LocalPort 8100 -State Listen` identifies the owning process ID. Inspect that ID with `Get-Process -Id <number>`; the angle-bracket form is a placeholder and must be replaced with the numeric ID. Confirm an unknown process before stopping it.
+- For a local lab URL with a nonstandard port (for example, `http://127.0.0.1:5005/login`), the dashboard includes that URL's port in the authorization scope. The lab service itself must be running and reachable from the backend worker. Enable administrator lab mode only for a lab you own or are explicitly authorized to assess.
 
 External tools can be placed in `.tools\bin` under the repository root; VULNEX discovers them there without a global PATH change. Alternatively, add them to `PATH` or configure `VULNEX_SUBFINDER_BIN`, `VULNEX_AMASS_BIN`, `VULNEX_NMAP_BIN`, `VULNEX_ZAP_BIN`, and `VULNEX_NUCLEI_BIN`. Set `VULNEX_TOOLS_DIR` to use a different private tools directory. Scanner presence and adapter status appear in the dashboard. Subfinder and Amass run in passive discovery mode and return candidates only. Nmap receives only literal IP addresses produced by the scope gate and the authorization's explicit port list.
 
@@ -65,4 +96,4 @@ Useful optional configuration variables include `VULNEX_API_SPEC_PATHS`, `VULNEX
 
 FastAPI docs: http://127.0.0.1:8100/docs. Authenticated routes are under `/api/v2`. The frontend API origin can be changed with `NEXT_PUBLIC_API_URL`. Optional Nuclei execution requires `VULNEX_ENABLE_NUCLEI=true` and `VULNEX_NUCLEI_TEMPLATE_DIR=D:\VULNEX_FINAL\.tools\nuclei-templates-reviewed`; it remains disabled by default.
 
-The SQLite queue supports a single local worker. The database path is portable: it defaults to `backend\vulnex.db` under the checked-out repository and can be overridden with `VULNEX_DB`. A multi-user deployment should move job coordination and records to PostgreSQL and use a durable queue such as Redis with Celery/RQ, while running each scanner in an isolated worker with network egress restricted to approved addresses and ports.
+The SQLite queue supports a single local worker. The database path defaults to `backend\vulnex.db` under the checked-out repository and can be overridden with `VULNEX_DB`. PostgreSQL is not currently supported by this SQLite implementation. A multi-user deployment needs a database/queue migration and isolated scanner workers with network egress restricted to approved addresses and ports.

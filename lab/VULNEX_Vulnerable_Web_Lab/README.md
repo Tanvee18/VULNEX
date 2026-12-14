@@ -4,7 +4,7 @@ A deliberately vulnerable, **local-only** Flask application for testing VULNEX d
 
 ## Safety boundary
 - Fake records and demo credentials only.
-- Binds to `127.0.0.1:5005` only.
+- Native Python runs bind to `127.0.0.1:5005` only. Container mode binds inside Docker so published traffic can reach it; Docker Compose publishes it only on host `127.0.0.1:5005`.
 - No real external SSRF requests are made; `/api/preview` is a simulation.
 - Do not deploy this app, expose it on a LAN, or use it against systems you do not own.
 - Run it on a disposable lab machine or isolated VM if possible.
@@ -31,7 +31,7 @@ docker build -t vulnex-vulnerable-lab .
 docker run --rm -p 127.0.0.1:5005:5005 vulnex-vulnerable-lab
 ```
 
-The container also binds the Flask process to loopback internally; use the provided port mapping for local access. If Docker is unavailable, use the native Python steps above.
+The container uses an ephemeral session-signing key unless `VULNEX_LAB_SECRET_KEY` is explicitly supplied. The Compose port mapping keeps the vulnerable target on host loopback. If Docker is unavailable, use the native Python steps above.
 
 ## Demo accounts
 - `alice / alice123`

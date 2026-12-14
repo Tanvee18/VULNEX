@@ -26,17 +26,16 @@ def reset_state_cache() -> None:
 
 
 def is_engaged() -> bool:
-    """Return true if kill switch is engaged, consulting shared state (cached for up to 1s).
+    """Return persisted state with a one-second cache; database failure blocks egress.
 
-    Local engagement (via engage_kill_switch) sets KILL and updates cache immediately.
-    Cross-process changes are visible within the cache window. DB failure = fail-closed.
+    A local event can make engagement immediate, but cannot be treated as permanent:
+    another process may have safely disengaged the persisted switch.
     """
     global _cached_engaged, _cache_until
     now = time.monotonic()
     with _state_lock:
-        # Fast path for local engagement: if KILL is set but cache hasn't caught up,
-        # trust KILL and update cache. This handles direct KILL.set() in tests and
-        # ensures local engagement blocks immediately without waiting for cache expiry.
+        # Keep direct local event changes fail-closed while preserving refresh of
+        # cross-process disengagement after the cache expires.
         if KILL.is_set() and not _cached_engaged:
             _cached_engaged = True
             _cache_until = now + _CACHE_SECONDS
